@@ -28,5 +28,23 @@
         }
       }
     }
+  },
+  "services": {
+    "run_schedule": {
+      "name": "Run schedule",
+      "description": "Immediately execute a Schedule Studio schedule leg (supports bypassing Shadow Mode for previewing)."
+    },
+    "smooth_fade": {
+      "name": "Smooth fade",
+      "description": "Run a perceptual smooth fade on or off across lights and smart plugs."
+    },
+    "skip_next": {
+      "name": "Skip next run",
+      "description": "Skip the next occurrence (or remaining Auto-Off leg if mid-cycle) of an enabled recurring schedule."
+    },
+    "cancel_fade": {
+      "name": "Cancel fade",
+      "description": "Cancel one or all currently running Schedule Studio smooth fades."
+    }
   }
 }

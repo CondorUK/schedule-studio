@@ -1,0 +1,108 @@
+run_schedule:
+  name: Run schedule
+  description: Immediately execute a Schedule Studio schedule leg (supports bypassing Shadow Mode for previewing).
+  fields:
+    schedule_id:
+      name: Schedule ID
+      description: The unique ID of the schedule to execute.
+      required: true
+      selector:
+        text:
+    leg:
+      name: Leg
+      description: Which leg of a paired schedule to execute.
+      default: start
+      selector:
+        select:
+          options:
+            - start
+            - off
+    force_preview:
+      name: Force preview
+      description: Execute physical devices even when Shadow / Dry-Run Mode is active.
+      default: false
+      selector:
+        boolean:
+
+smooth_fade:
+  name: Smooth fade
+  description: Run a perceptual smooth fade on or off across lights and smart plugs.
+  fields:
+    entities:
+      name: Entities
+      description: Target light and switch entity IDs.
+      required: true
+      selector:
+        entity:
+          multiple: true
+          domain:
+            - light
+            - switch
+    direction:
+      name: Direction
+      description: Fade direction (on or off).
+      default: "on"
+      selector:
+        select:
+          options:
+            - "on"
+            - "off"
+    duration_minutes:
+      name: Duration (minutes)
+      description: Fade duration between 1 and 30 minutes.
+      default: 5
+      selector:
+        number:
+          min: 1
+          max: 30
+          unit_of_measurement: min
+    brightness:
+      name: Target brightness (%)
+      description: Target brightness percentage when fading on.
+      default: 100
+      selector:
+        number:
+          min: 1
+          max: 100
+          unit_of_measurement: "%"
+    color_temp_kelvin:
+      name: Color temperature (K)
+      description: Optional target color temperature in Kelvin (automatically clamped per bulb).
+      selector:
+        number:
+          min: 1500
+          max: 9000
+          unit_of_measurement: K
+    include_already_on:
+      name: Include already-on lights
+      description: Glide lights that are already on toward the target brightness and color temperature.
+      default: true
+      selector:
+        boolean:
+
+skip_next:
+  name: Skip next run
+  description: Skip the next occurrence (or remaining Auto-Off leg if mid-cycle) of an enabled recurring schedule.
+  fields:
+    schedule_id:
+      name: Schedule ID
+      description: The unique ID of the recurring schedule to skip.
+      required: true
+      selector:
+        text:
+
+cancel_fade:
+  name: Cancel fade
+  description: Cancel one or all currently running Schedule Studio smooth fades.
+  fields:
+    fade_id:
+      name: Fade ID
+      description: Optional fade ID to cancel. Omit both fields to cancel all active fades.
+      selector:
+        text:
+    entity_id:
+      name: Entity ID
+      description: Optional light entity ID to remove from active fades.
+      selector:
+        entity:
+          domain: light

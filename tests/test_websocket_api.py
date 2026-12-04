@@ -1,0 +1,230 @@
+"""Tests for Schedule Studio WebSocket API and authoritative permission enforcement."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from homeassistant.core import HomeAssistant
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.schedule_studio.const import (
+    CONF_EXPOSE_SCHEDULE_SWITCHES,
+    CONF_NON_ADMIN_ROLE,
+    CONF_SHADOW_MODE,
+    CONF_SHOW_SIDEBAR_PANEL,
+    DOMAIN,
+    NAME,
+    ROLE_FULL_EDIT,
+    ROLE_TOGGLE_SKIP_ONLY,
+)
+
+
+async def _setup_entry(hass: HomeAssistant, *, non_admin_role: str) -> MockConfigEntry:
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title=NAME,
+        unique_id=DOMAIN,
+        data={},
+        options={
+            CONF_SHOW_SIDEBAR_PANEL: False,
+            CONF_EXPOSE_SCHEDULE_SWITCHES: True,
+            CONF_NON_ADMIN_ROLE: non_admin_role,
+            CONF_SHADOW_MODE: False,
+        },
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return entry
+
+
+async def _make_ws_for_user(hass: HomeAssistant, hass_ws_client: Any, *, is_admin: bool) -> Any:
+    user = await hass.auth.async_create_user(
+        "Admin" if is_admin else "Household",
+        group_ids=["system-admin"] if is_admin else ["system-users"],
+    )
+    refresh_token = await hass.auth.async_create_refresh_token(user, client_id="http://test")
+    token = hass.auth.async_create_access_token(refresh_token)
+    return await hass_ws_client(hass, access_token=token)
+
+
+async def test_ws_full_edit_non_admin_vs_admin_boundaries(
+    hass: HomeAssistant, hass_ws_client: Any
+) -> None:
+    await _setup_entry(hass, non_admin_role=ROLE_FULL_EDIT)
+    non_admin = await _make_ws_for_user(hass, hass_ws_client, is_admin=False)
+    admin = await _make_ws_for_user(hass, hass_ws_client, is_admin=True)
+
+    # Non-admin in full_edit can view, upsert, duplicate, toggle, skip, soft-delete, restore
+    await non_admin.send_json_auto_id({"type": f"{DOMAIN}/get_state"})
+    state_msg = await non_admin.receive_json()
+    assert state_msg["success"] is True
+    assert state_msg["result"]["permissions"] == {
+        "is_admin": False,
+        "can_edit": True,
+        "can_admin_actions": False,
+    }
+
+    await non_admin.send_json_auto_id(
+        {
+            "type": f"{DOMAIN}/upsert_schedule",
+            "schedule": {
+                "id": "s1",
+                "name": "Hallway",
+                "days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+                "time": "18:00",
+                "entities": ["light.hall"],
+            },
+        }
+    )
+    assert (await non_admin.receive_json())["success"] is True
+
+    await non_admin.send_json_auto_id({"type": f"{DOMAIN}/duplicate_schedule", "schedule_id": "s1"})
+    dup_res = await non_admin.receive_json()
+    assert dup_res["success"] is True
+    assert dup_res["result"]["schedule"]["name"] == "Hallway (Copy)"
+
+    await non_admin.send_json_auto_id({"type": f"{DOMAIN}/skip_next", "schedule_id": "s1"})
+    assert (await non_admin.receive_json())["success"] is True
+
+    await non_admin.send_json_auto_id({"type": f"{DOMAIN}/clear_skip", "schedule_id": "s1"})
+    assert (await non_admin.receive_json())["success"] is True
+
+    await non_admin.send_json_auto_id(
+        {"type": f"{DOMAIN}/soft_delete_schedule", "schedule_id": "s1"}
+    )
+    assert (await non_admin.receive_json())["success"] is True
+
+    # Non-admin MUST be rejected on all 5 Admin-only commands
+    for cmd in (
+        {"type": f"{DOMAIN}/purge_deleted", "schedule_id": "s1"},
+        {"type": f"{DOMAIN}/update_settings", "settings": {"include_all_switches": True}},
+        {"type": f"{DOMAIN}/clear_rescue"},
+        {"type": f"{DOMAIN}/export_json"},
+        {"type": f"{DOMAIN}/import_json", "backup": {"schedules": []}},
+    ):
+        await non_admin.send_json_auto_id(cmd)
+        resp = await non_admin.receive_json()
+        assert resp["success"] is False
+        assert resp["error"]["code"] == "unauthorized"
+
+    # Non-admin CAN restore in full_edit
+    await non_admin.send_json_auto_id({"type": f"{DOMAIN}/restore_schedule", "schedule_id": "s1"})
+    assert (await non_admin.receive_json())["success"] is True
+
+    # Admin succeeds on all Admin-only commands including export/import round-trip
+    await admin.send_json_auto_id(
+        {"type": f"{DOMAIN}/update_settings", "settings": {"include_all_switches": True}}
+    )
+    assert (await admin.receive_json())["result"]["settings"]["include_all_switches"] is True
+
+    await admin.send_json_auto_id({"type": f"{DOMAIN}/export_json"})
+    exp_res = await admin.receive_json()
+    assert exp_res["success"] is True
+    backup = exp_res["result"]["backup"]
+
+    await admin.send_json_auto_id({"type": f"{DOMAIN}/import_json", "backup": backup})
+    imp_res = await admin.receive_json()
+    assert imp_res["success"] is True
+    assert imp_res["result"]["imported_count"] == 2
+
+    await admin.send_json_auto_id({"type": f"{DOMAIN}/soft_delete_schedule", "schedule_id": "s1"})
+    assert (await admin.receive_json())["success"] is True
+    await admin.send_json_auto_id({"type": f"{DOMAIN}/purge_deleted", "schedule_id": "s1"})
+    assert (await admin.receive_json())["result"]["purged"] == 1
+
+    # Invalid JSON import returns invalid_format
+    await admin.send_json_auto_id({"type": f"{DOMAIN}/import_json", "backup": {"bad": True}})
+    bad_imp = await admin.receive_json()
+    assert bad_imp["success"] is False
+    assert bad_imp["error"]["code"] == "invalid_format"
+
+    # Admin clear_rescue (single + all)
+    rt = hass.data[DOMAIN]["runtime"]
+    await rt.rescue.async_record_snapshot("light.a", {"brightness_pct": 80})
+    await rt.rescue.async_record_snapshot("light.b", {"brightness_pct": 60})
+    await admin.send_json_auto_id({"type": f"{DOMAIN}/clear_rescue", "entity_id": "light.a"})
+    assert (await admin.receive_json())["result"]["cleared"] == 1
+    await admin.send_json_auto_id({"type": f"{DOMAIN}/clear_rescue"})
+    assert (await admin.receive_json())["result"]["cleared"] == 1
+    assert rt.store.rescue_lamps == {}
+
+
+async def test_ws_toggle_skip_only_role_and_live_subscribe(
+    hass: HomeAssistant, hass_ws_client: Any
+) -> None:
+    entry = await _setup_entry(hass, non_admin_role=ROLE_TOGGLE_SKIP_ONLY)
+    await entry.runtime_data.store.async_upsert_schedule(
+        {
+            "id": "s_role",
+            "name": "Porch",
+            "days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+            "time": "20:00",
+        }
+    )
+
+    non_admin = await _make_ws_for_user(hass, hass_ws_client, is_admin=False)
+
+    # Subscribe receives initial snapshot + live push on toggle
+    await non_admin.send_json_auto_id({"type": f"{DOMAIN}/subscribe"})
+    sub_ack = await non_admin.receive_json()
+    assert sub_ack["success"] is True
+    initial_ev = await non_admin.receive_json()
+    assert initial_ev["type"] == "event"
+    assert initial_ev["event"]["permissions"]["can_edit"] is False
+
+    # Allowed in toggle_skip_only: skip_next, clear_skip, set_enabled
+    await non_admin.send_json_auto_id({"type": f"{DOMAIN}/skip_next", "schedule_id": "s_role"})
+    msg1 = await non_admin.receive_json()
+    msg2 = await non_admin.receive_json()
+    types = {msg1["type"], msg2["type"]}
+    assert types == {"result", "event"}
+
+    await non_admin.send_json_auto_id(
+        {"type": f"{DOMAIN}/set_enabled", "schedule_id": "s_role", "enabled": False}
+    )
+    r1 = await non_admin.receive_json()
+    r2 = await non_admin.receive_json()
+    assert {r1["type"], r2["type"]} == {"result", "event"}
+
+    # Rejected in toggle_skip_only: upsert, duplicate, soft_delete, restore, run_schedule, cancel_fade
+    for cmd in (
+        {"type": f"{DOMAIN}/upsert_schedule", "schedule": {"id": "x", "name": "Nope"}},
+        {"type": f"{DOMAIN}/duplicate_schedule", "schedule_id": "s_role"},
+        {"type": f"{DOMAIN}/soft_delete_schedule", "schedule_id": "s_role"},
+        {"type": f"{DOMAIN}/restore_schedule", "schedule_id": "s_role"},
+        {"type": f"{DOMAIN}/run_schedule", "schedule_id": "s_role"},
+        {"type": f"{DOMAIN}/cancel_fade"},
+    ):
+        await non_admin.send_json_auto_id(cmd)
+        resp = await non_admin.receive_json()
+        assert resp["success"] is False
+        assert resp["error"]["code"] == "unauthorized"
+
+
+async def test_ws_subscribe_survives_options_flow_reload(
+    hass: HomeAssistant, hass_ws_client: Any
+) -> None:
+    entry = await _setup_entry(hass, non_admin_role=ROLE_FULL_EDIT)
+    admin = await _make_ws_for_user(hass, hass_ws_client, is_admin=True)
+
+    await admin.send_json_auto_id({"type": f"{DOMAIN}/subscribe"})
+    assert (await admin.receive_json())["success"] is True
+    initial = await admin.receive_json()
+    assert initial["event"]["options"][CONF_SHADOW_MODE] is False
+
+    # Toggling Shadow Mode reloads the config entry and swaps runtime; subscriber MUST stay alive
+    hass.config_entries.async_update_entry(entry, options={**entry.options, CONF_SHADOW_MODE: True})
+    await hass.async_block_till_done()
+
+    # Receive push reflecting shadow_mode=True after reload
+    reloaded_ev = await admin.receive_json()
+    assert reloaded_ev["type"] == "event"
+    assert reloaded_ev["event"]["options"][CONF_SHADOW_MODE] is True
+
+    # Subsequent mutations on the new runtime still push to the original subscription
+    await entry.runtime_data.store.async_upsert_schedule({"id": "post_reload", "name": "Live"})
+    await hass.async_block_till_done()
+    live_ev = await admin.receive_json()
+    assert live_ev["type"] == "event"
+    assert any(s["id"] == "post_reload" for s in live_ev["event"]["schedules"])

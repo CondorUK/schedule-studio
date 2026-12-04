@@ -53,12 +53,14 @@ class ScheduleStudioScheduler:
         *,
         sun_cache: SunCache | None = None,
         is_shadow_mode: Callable[[], bool] | None = None,
+        on_recalculate: Callable[[], None] | None = None,
     ) -> None:
         self._hass = hass
         self._store = store
         self._fade_engine = fade_engine
         self._sun_cache = sun_cache or SunCache()
         self._is_shadow_mode = is_shadow_mode or (lambda: False)
+        self._on_recalculate = on_recalculate
         self._unsub_minute: CALLBACK_TYPE | None = None
         self._unsub_daily: CALLBACK_TYPE | None = None
 
@@ -69,7 +71,7 @@ class ScheduleStudioScheduler:
 
     async def async_start(self) -> None:
         """Recalculate immediately and subscribe to minute-boundary & 00:01 daily ticks."""
-        await self.async_recalculate()
+        await self.async_recalculate(notify=False)
         if self._unsub_minute is None:
             self._unsub_minute = async_track_time_change(
                 self._hass, self._handle_minute_tick, second=0
@@ -95,12 +97,14 @@ class ScheduleStudioScheduler:
         self._sun_cache.invalidate()
         await self.async_recalculate(now)
 
-    async def async_recalculate(self, now: datetime | None = None) -> None:
+    async def async_recalculate(self, now: datetime | None = None, *, notify: bool = True) -> None:
         """Refresh daily sun times, expire missed One-Offs, and clear finished skips."""
         now_local = dt_util.as_local(now or dt_util.now())
         self._sun_cache.get_sun_times(self._hass, now_local.date())
         await self.async_sweep_expired_one_offs(now_local)
         await self.async_clear_expired_skips(now_local)
+        if notify and self._on_recalculate is not None:
+            self._on_recalculate()
 
     async def async_sweep_expired_one_offs(self, now: datetime | None = None) -> list[str]:
         """Retire past-due One-Off schedules into deleted_schedules as 'Expired <d Mon HH:MM>'."""

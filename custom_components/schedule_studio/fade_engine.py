@@ -67,12 +67,18 @@ class FadeEngine:
         *,
         ignition_timeout: float = FADE_IGNITION_TIMEOUT_SECONDS,
         sleep_fn: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        on_change: Callable[[], None] | None = None,
     ) -> None:
         self._hass = hass
         self._rescue = rescue_manager
         self._ignition_timeout = ignition_timeout
         self._sleep = sleep_fn
+        self._on_change = on_change
         self._active_fades: dict[str, ActiveFade] = {}
+
+    def _notify_change(self) -> None:
+        if self._on_change is not None:
+            self._on_change()
 
     @property
     def active_fades(self) -> list[dict[str, Any]]:
@@ -280,6 +286,7 @@ class FadeEngine:
                 raise
             finally:
                 self._active_fades.pop(fade.fade_id, None)
+                self._notify_change()
                 self._hass.bus.async_fire(
                     EVENT_FADE_COMPLETED,
                     {
@@ -295,6 +302,7 @@ class FadeEngine:
         self._active_fades[fade.fade_id] = fade
         task = self._hass.async_create_task(_runner())
         fade.task = task
+        self._notify_change()
         return task
 
     async def async_start_fade(
