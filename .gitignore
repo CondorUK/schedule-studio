@@ -27,6 +27,7 @@ scripts/dev_ha_config/automations.yaml
 scripts/dev_ha_config/scripts.yaml
 scripts/dev_ha_config/scenes.yaml
 scripts/dev_ha_config/secrets.yaml
+scripts/dev_ha_config/known_devices.yaml
 
 # OS / Editor / Local AI context (keep public HACS repo clean)
 .DS_Store

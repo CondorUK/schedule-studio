@@ -1,0 +1,436 @@
+"""Minute-boundary scheduler, Shadow Mode, and One-Off lifecycle engine."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable, Mapping
+from datetime import date, datetime, timedelta
+from typing import Any
+
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant
+from homeassistant.helpers.event import async_track_time_change
+from homeassistant.util import dt as dt_util
+
+from .const import ACTION_OFF, ACTION_ON, EVENT_TRIGGERED, WEEKDAYS
+from .fade_engine import FadeEngine
+from .models import parse_iso_date
+from .skip_utils import (
+    compute_skip_target,
+    is_off_skipped,
+    is_start_skipped,
+    should_clear_skip,
+)
+from .store import ScheduleStore
+from .sun_utils import SunCache, resolve_schedule_off, resolve_schedule_start
+
+_LOGGER = logging.getLogger(__name__)
+
+
+def _format_label_dt(dt_local: datetime) -> str:
+    """Format local datetime as '<d Mon HH:MM>' (e.g. '4 Dec 22:30')."""
+    return f"{dt_local.day} {dt_local.strftime('%b %H:%M')}"
+
+
+def _combine_local(target_date: date, minutes: int) -> datetime:
+    return datetime(
+        target_date.year,
+        target_date.month,
+        target_date.day,
+        minutes // 60,
+        minutes % 60,
+        tzinfo=dt_util.get_default_time_zone(),
+    )
+
+
+class ScheduleStudioScheduler:
+    """Drives scheduled execution on minute boundaries and manages One-Off/skip lifecycles."""
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        store: ScheduleStore,
+        fade_engine: FadeEngine,
+        *,
+        sun_cache: SunCache | None = None,
+        is_shadow_mode: Callable[[], bool] | None = None,
+    ) -> None:
+        self._hass = hass
+        self._store = store
+        self._fade_engine = fade_engine
+        self._sun_cache = sun_cache or SunCache()
+        self._is_shadow_mode = is_shadow_mode or (lambda: False)
+        self._unsub_minute: CALLBACK_TYPE | None = None
+        self._unsub_daily: CALLBACK_TYPE | None = None
+
+    @property
+    def sun_cache(self) -> SunCache:
+        """Return the daily sun cache."""
+        return self._sun_cache
+
+    async def async_start(self) -> None:
+        """Recalculate immediately and subscribe to minute-boundary & 00:01 daily ticks."""
+        await self.async_recalculate()
+        if self._unsub_minute is None:
+            self._unsub_minute = async_track_time_change(
+                self._hass, self._handle_minute_tick, second=0
+            )
+        if self._unsub_daily is None:
+            self._unsub_daily = async_track_time_change(
+                self._hass, self._handle_daily_refresh, hour=0, minute=1, second=0
+            )
+
+    def async_stop(self) -> None:
+        """Unsubscribe time listeners."""
+        if self._unsub_minute is not None:
+            self._unsub_minute()
+            self._unsub_minute = None
+        if self._unsub_daily is not None:
+            self._unsub_daily()
+            self._unsub_daily = None
+
+    async def _handle_minute_tick(self, now: datetime) -> None:
+        await self.async_handle_tick(now)
+
+    async def _handle_daily_refresh(self, now: datetime) -> None:
+        self._sun_cache.invalidate()
+        await self.async_recalculate(now)
+
+    async def async_recalculate(self, now: datetime | None = None) -> None:
+        """Refresh daily sun times, expire missed One-Offs, and clear finished skips."""
+        now_local = dt_util.as_local(now or dt_util.now())
+        self._sun_cache.get_sun_times(self._hass, now_local.date())
+        await self.async_sweep_expired_one_offs(now_local)
+        await self.async_clear_expired_skips(now_local)
+
+    async def async_sweep_expired_one_offs(self, now: datetime | None = None) -> list[str]:
+        """Retire past-due One-Off schedules into deleted_schedules as 'Expired <d Mon HH:MM>'."""
+        now_local = dt_util.as_local(now or dt_util.now())
+        today = now_local.date()
+        yesterday = today - timedelta(days=1)
+        retired_ids: list[str] = []
+
+        for sched in list(self._store.schedules):
+            if not sched.get("is_one_off"):
+                continue
+            one_off_date = parse_iso_date(sched.get("one_off_date"))
+            if one_off_date is None:
+                continue
+
+            start_res = resolve_schedule_start(self._hass, sched, one_off_date, self._sun_cache)
+            off_res = resolve_schedule_off(self._hass, sched, one_off_date, self._sun_cache)
+            is_overnight = off_res is not None and off_res.minutes < start_res.minutes
+            cutoff = yesterday if is_overnight else today
+
+            if one_off_date < cutoff:
+                reason = f"Expired {_format_label_dt(now_local)}"
+                await self._store.async_soft_delete_schedule(sched["id"], reason=reason)
+                retired_ids.append(sched["id"])
+
+        return retired_ids
+
+    async def async_clear_expired_skips(self, now: datetime | None = None) -> list[str]:
+        """Auto-clear any active skips whose skipped cycle has already finished."""
+        now_local = dt_util.as_local(now or dt_util.now())
+        cleared_ids: list[str] = []
+        for sched in list(self._store.schedules):
+            if should_clear_skip(self._hass, sched, now_local, self._sun_cache):
+                await self._store.async_clear_skip(sched["id"])
+                cleared_ids.append(sched["id"])
+        return cleared_ids
+
+    async def async_handle_tick(self, now: datetime) -> None:
+        """Evaluate all enabled schedules at a minute boundary."""
+        now_local = dt_util.as_local(now)
+        today = now_local.date()
+        yesterday = today - timedelta(days=1)
+        now_min = now_local.hour * 60 + now_local.minute
+        today_day = WEEKDAYS[today.weekday()]
+        yesterday_day = WEEKDAYS[yesterday.weekday()]
+
+        for sched in list(self._store.schedules):
+            if not sched.get("enabled"):
+                continue
+
+            sched_id = sched["id"]
+            is_one_off = bool(sched.get("is_one_off", False))
+            days = set(sched.get("days") or [])
+
+            start_res = resolve_schedule_start(self._hass, sched, today, self._sun_cache)
+            off_res = resolve_schedule_off(self._hass, sched, today, self._sun_cache)
+
+            # 1. Start leg check
+            start_day_match = (
+                sched.get("one_off_date") == today.isoformat() if is_one_off else today_day in days
+            )
+            if start_day_match and start_res.minutes == now_min:
+                if not is_one_off and is_start_skipped(sched, today):
+                    await self._async_log_run(sched, leg="start", now=now_local, skipped=True)
+                    if off_res is None:
+                        await self._store.async_clear_skip(sched_id)
+                else:
+                    # CRITICAL INVARIANT: await execution dispatch BEFORE retiring a One-Off
+                    await self._async_dispatch_leg(sched, leg="start", now=now_local)
+                    if is_one_off and off_res is None:
+                        await self._store.async_soft_delete_schedule(
+                            sched_id,
+                            reason=f"Completed {_format_label_dt(now_local)}",
+                        )
+                        continue
+
+            # 2. Paired Auto-Off leg check (handles both same-day and sun-shifting overnight pairs)
+            if (
+                off_res is not None
+                and sched.get("action") == ACTION_ON
+                and sched.get("has_off_time")
+                and off_res.minutes == now_min
+            ):
+                same_day_due = off_res.minutes > start_res.minutes and (
+                    sched.get("one_off_date") == today.isoformat()
+                    if is_one_off
+                    else today_day in days
+                )
+                overnight_due = False
+                if not same_day_due and (
+                    (sched.get("one_off_date") == yesterday.isoformat())
+                    if is_one_off
+                    else (yesterday_day in days)
+                ):
+                    start_y = resolve_schedule_start(self._hass, sched, yesterday, self._sun_cache)
+                    off_y = resolve_schedule_off(self._hass, sched, yesterday, self._sun_cache)
+                    overnight_due = off_res.minutes < start_y.minutes or (
+                        off_y is not None and off_y.minutes < start_y.minutes
+                    )
+
+                if same_day_due or overnight_due:
+                    is_overnight = overnight_due and not same_day_due
+                    if not is_one_off and is_off_skipped(sched, today, is_overnight=is_overnight):
+                        await self._async_log_run(sched, leg="off", now=now_local, skipped=True)
+                        await self._store.async_clear_skip(sched_id)
+                    else:
+                        # CRITICAL INVARIANT: await execution dispatch BEFORE retiring a One-Off
+                        await self._async_dispatch_leg(sched, leg="off", now=now_local)
+                        if is_one_off:
+                            await self._store.async_soft_delete_schedule(
+                                sched_id,
+                                reason=f"Completed {_format_label_dt(now_local)}",
+                            )
+
+        await self.async_clear_expired_skips(now_local)
+
+    async def _async_log_run(
+        self,
+        schedule: Mapping[str, Any],
+        *,
+        leg: str,
+        now: datetime,
+        shadow: bool = False,
+        skipped: bool = False,
+        force_preview: bool = False,
+    ) -> str:
+        action = str(schedule.get("action") or ACTION_ON) if leg == "start" else ACTION_OFF
+        await self._store.async_append_run_log(
+            {
+                "timestamp": now.isoformat(),
+                "schedule_id": schedule["id"],
+                "schedule_name": schedule.get("name", schedule["id"]),
+                "leg": leg,
+                "action": action,
+                "entities": list(schedule.get("entities") or []),
+                "shadow": shadow,
+                "skipped": skipped,
+                "force_preview": force_preview,
+            }
+        )
+        return action
+
+    async def _async_dispatch_leg(
+        self,
+        schedule: Mapping[str, Any],
+        *,
+        leg: str,
+        now: datetime,
+        force_preview: bool = False,
+    ) -> Any:
+        """Dispatch a schedule leg (honoring Shadow Mode unless force_preview=True)."""
+        shadow = self._is_shadow_mode() and not force_preview
+        action = await self._async_log_run(
+            schedule, leg=leg, now=now, shadow=shadow, force_preview=force_preview
+        )
+
+        self._hass.bus.async_fire(
+            EVENT_TRIGGERED,
+            {
+                "schedule_id": schedule["id"],
+                "schedule_name": schedule.get("name", schedule["id"]),
+                "leg": leg,
+                "action": action,
+                "entities": list(schedule.get("entities") or []),
+                "shadow_mode": shadow,
+                "force_preview": force_preview,
+            },
+        )
+
+        if shadow:
+            _LOGGER.info(
+                "Shadow Mode active — logged %s (%s/%s) without controlling %d devices",
+                schedule.get("name", schedule["id"]),
+                leg,
+                action,
+                len(schedule.get("entities") or []),
+            )
+            return None
+
+        return await self._fade_engine.async_execute_schedule_leg(
+            schedule, action=action, settings=self._store.settings
+        )
+
+    async def async_run_schedule(
+        self,
+        schedule_id: str,
+        *,
+        leg: str = "start",
+        force_preview: bool = False,
+    ) -> Any:
+        """Manually run a schedule leg immediately (e.g. via run_schedule service)."""
+        sched = self._store.get_schedule(schedule_id)
+        if sched is None:
+            raise KeyError(f"Schedule not found: {schedule_id}")
+        return await self._async_dispatch_leg(
+            sched, leg=leg, now=dt_util.now(), force_preview=force_preview
+        )
+
+    async def async_skip_next(
+        self, schedule_id: str, *, now: datetime | None = None
+    ) -> dict[str, Any]:
+        """Compute and persist Skip Next Run for an enabled recurring schedule."""
+        sched = self._store.get_schedule(schedule_id)
+        if sched is None:
+            raise KeyError(f"Schedule not found: {schedule_id}")
+        target = compute_skip_target(self._hass, sched, now or dt_util.now(), self._sun_cache)
+        if target is None:
+            raise ValueError(f"Schedule '{schedule_id}' is not eligible for Skip Next Run")
+        return await self._store.async_set_skip(schedule_id, target[0], target[1])
+
+    async def async_restore_schedule(
+        self, schedule_id: str, *, now: datetime | None = None
+    ) -> dict[str, Any]:
+        """Restore a soft-deleted schedule, bumping past One-Off dates to Today or Tomorrow."""
+        deleted = self._store.get_deleted_schedule(schedule_id)
+        if deleted is None:
+            raise KeyError(f"Deleted schedule not found: {schedule_id}")
+
+        if not deleted.get("is_one_off"):
+            return await self._store.async_restore_schedule(schedule_id)
+
+        now_local = dt_util.as_local(now or dt_util.now())
+        today = now_local.date()
+        now_min = now_local.hour * 60 + now_local.minute
+        old_date = parse_iso_date(deleted.get("one_off_date"))
+        today_start = resolve_schedule_start(self._hass, deleted, today, self._sun_cache).minutes
+
+        if old_date is None or old_date < today or (old_date == today and today_start <= now_min):
+            new_date = today if today_start > now_min else today + timedelta(days=1)
+            return await self._store.async_restore_schedule(
+                schedule_id, one_off_date=new_date.isoformat(), enable=True
+            )
+
+        return await self._store.async_restore_schedule(schedule_id, enable=True)
+
+    def _collect_day_candidates(
+        self,
+        schedule: Mapping[str, Any],
+        cand_date: date,
+        now_local: datetime,
+        *,
+        include_start: bool,
+        check_skips: bool,
+    ) -> list[tuple[datetime, str]]:
+        """Collect upcoming Start and paired Auto-Off datetimes for a single scheduled date."""
+        candidates: list[tuple[datetime, str]] = []
+        start_res = resolve_schedule_start(self._hass, schedule, cand_date, self._sun_cache)
+
+        if include_start and (not check_skips or not is_start_skipped(schedule, cand_date)):
+            start_dt = _combine_local(cand_date, start_res.minutes)
+            if start_dt > now_local:
+                candidates.append((start_dt, "start"))
+
+        off_res = resolve_schedule_off(self._hass, schedule, cand_date, self._sun_cache)
+        if off_res is not None:
+            is_overnight = off_res.minutes < start_res.minutes
+            off_date = cand_date + timedelta(days=1) if is_overnight else cand_date
+            off_actual = (
+                resolve_schedule_off(self._hass, schedule, off_date, self._sun_cache)
+                if is_overnight
+                else off_res
+            )
+            if off_actual is not None and (
+                not check_skips or not is_off_skipped(schedule, off_date, is_overnight=is_overnight)
+            ):
+                off_dt = _combine_local(off_date, off_actual.minutes)
+                if off_dt > now_local:
+                    candidates.append((off_dt, "off"))
+
+        return candidates
+
+    def get_schedule_next_run(
+        self, schedule: Mapping[str, Any], *, now: datetime | None = None
+    ) -> tuple[datetime, str] | None:
+        """Return (next_local_datetime, leg) for an enabled schedule, honoring active skips."""
+        if not schedule.get("enabled"):
+            return None
+
+        now_local = dt_util.as_local(now or dt_util.now())
+        today = now_local.date()
+
+        if schedule.get("is_one_off"):
+            one_off_date = parse_iso_date(schedule.get("one_off_date"))
+            if one_off_date is None:
+                return None
+            candidates = self._collect_day_candidates(
+                schedule, one_off_date, now_local, include_start=True, check_skips=False
+            )
+            return min(candidates, key=lambda item: item[0]) if candidates else None
+
+        days = set(schedule.get("days") or [])
+        if not days:
+            return None
+
+        candidates: list[tuple[datetime, str]] = []
+        # Search up to 14 days so even a skipped weekly schedule finds its following run
+        for offset in range(-1, 15):
+            cand_date = today + timedelta(days=offset)
+            if WEEKDAYS[cand_date.weekday()] not in days:
+                continue
+            candidates.extend(
+                self._collect_day_candidates(
+                    schedule,
+                    cand_date,
+                    now_local,
+                    include_start=offset >= 0,
+                    check_skips=True,
+                )
+            )
+            if candidates and offset >= 7:
+                break
+
+        return min(candidates, key=lambda item: item[0]) if candidates else None
+
+    def get_global_next_run(self, *, now: datetime | None = None) -> dict[str, Any] | None:
+        """Return metadata for the soonest upcoming run across all enabled schedules."""
+        best: tuple[datetime, dict[str, Any]] | None = None
+        for sched in self._store.schedules:
+            nxt = self.get_schedule_next_run(sched, now=now)
+            if nxt is None:
+                continue
+            dt_val, leg = nxt
+            if best is None or dt_val < best[0]:
+                best = (
+                    dt_val,
+                    {
+                        "schedule_id": sched["id"],
+                        "schedule_name": sched.get("name", sched["id"]),
+                        "leg": leg,
+                        "time": dt_val.isoformat(),
+                    },
+                )
+        return best[1] if best is not None else None

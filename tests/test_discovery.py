@@ -1,0 +1,190 @@
+"""Tests for discovery.py multi-home device discovery, capabilities, and target expansion."""
+
+from __future__ import annotations
+
+from homeassistant.const import STATE_UNAVAILABLE, EntityCategory
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import (
+    area_registry as ar,
+)
+from homeassistant.helpers import (
+    entity_registry as er,
+)
+from homeassistant.helpers import (
+    floor_registry as fr,
+)
+from homeassistant.helpers import (
+    label_registry as lr,
+)
+
+from custom_components.schedule_studio.discovery import (
+    async_discover_devices,
+    clamp_kelvin,
+    expand_target_entities,
+    get_entity_capabilities,
+)
+
+
+def test_discovery_floor_ordering_filtering_and_offline_lights(hass: HomeAssistant) -> None:
+    floor_reg = fr.async_get(hass)
+    area_reg = ar.async_get(hass)
+    ent_reg = er.async_get(hass)
+
+    f_up = floor_reg.async_create("First Floor", level=1)
+    f_down = floor_reg.async_create("Ground Floor", level=0)
+    a_bed = area_reg.async_create("Bedroom", floor_id=f_up.floor_id)
+    a_living = area_reg.async_create("Living Room", floor_id=f_down.floor_id)
+
+    # Register entities (bed_lamp is a switch_as_x light wrapping zha switch.bed_lamp)
+    e_bed = ent_reg.async_get_or_create(
+        "light", "switch_as_x", "bed_lamp", suggested_object_id="bed_lamp"
+    )
+    ent_reg.async_update_entity(e_bed.entity_id, area_id=a_bed.id)
+
+    e_off = ent_reg.async_get_or_create(
+        "light", "demo", "offline_lamp", suggested_object_id="offline_lamp"
+    )
+    ent_reg.async_update_entity(e_off.entity_id, area_id=a_living.id)
+
+    e_plug = ent_reg.async_get_or_create(
+        "switch", "demo", "tv_plug", suggested_object_id="tv_plug", original_device_class="outlet"
+    )
+    ent_reg.async_update_entity(e_plug.entity_id, area_id=a_living.id)
+
+    e_cfg = ent_reg.async_get_or_create(
+        "switch",
+        "demo",
+        "cfg_sw",
+        suggested_object_id="cfg_sw",
+        entity_category=EntityCategory.CONFIG,
+    )
+    ent_reg.async_update_entity(e_cfg.entity_id, area_id=a_living.id)
+
+    e_wrap = ent_reg.async_get_or_create(
+        "switch", "zha", "bed_lamp_w", suggested_object_id="bed_lamp"
+    )
+    ent_reg.async_update_entity(e_wrap.entity_id, area_id=a_bed.id)
+
+    # States
+    hass.states.async_set(
+        "light.bed_lamp",
+        "on",
+        {
+            "friendly_name": "Bed Lamp",
+            "supported_color_modes": ["color_temp"],
+            "min_color_temp_kelvin": 2200,
+            "max_color_temp_kelvin": 4500,
+        },
+    )
+    # Offline physical light MUST remain visible
+    hass.states.async_set(
+        "light.offline_lamp", STATE_UNAVAILABLE, {"friendly_name": "Offline Lamp"}
+    )
+    # Light group MUST be excluded
+    hass.states.async_set(
+        "light.all_lights",
+        "on",
+        {"friendly_name": "All Lights", "entity_id": ["light.bed_lamp"]},
+    )
+    # Segment sub-entity MUST be excluded
+    hass.states.async_set("light.strip_segment_1", "on", {"friendly_name": "Strip Seg 1"})
+    # Outlet switch included; plain switch excluded unless include_all_switches=True
+    hass.states.async_set(
+        "switch.tv_plug", "off", {"friendly_name": "TV Plug", "device_class": "outlet"}
+    )
+    hass.states.async_set("switch.plain_relay", "off", {"friendly_name": "Plain Relay"})
+    hass.states.async_set(
+        "switch.cfg_sw", "off", {"friendly_name": "Config Switch", "device_class": "outlet"}
+    )
+    hass.states.async_set(
+        "switch.bed_lamp", "off", {"friendly_name": "Wrapped Lamp", "device_class": "outlet"}
+    )
+
+    result = async_discover_devices(hass, {"include_all_switches": False, "hidden_entities": []})
+    assert result["grouping"] == "floor"
+    # Ground Floor (level 0) comes before First Floor (level 1)
+    assert [g["name"] for g in result["groups"]] == ["Ground Floor", "First Floor"]
+
+    ids = {d["entity_id"] for d in result["devices"]}
+    assert ids == {"light.bed_lamp", "light.offline_lamp", "switch.tv_plug"}
+
+    offline_item = next(d for d in result["devices"] if d["entity_id"] == "light.offline_lamp")
+    assert offline_item["available"] is False
+
+    # Enable include_all_switches & hide one entity
+    result_all = async_discover_devices(
+        hass,
+        {"include_all_switches": True, "hidden_entities": ["switch.tv_plug"]},
+    )
+    ids_all = {d["entity_id"] for d in result_all["devices"]}
+    assert "switch.plain_relay" in ids_all
+    assert "switch.tv_plug" not in ids_all
+    assert "switch.cfg_sw" not in ids_all
+    assert "switch.bed_lamp" not in ids_all
+    assert [d["entity_id"] for d in result_all["hidden_devices"]] == ["switch.tv_plug"]
+
+
+def test_discovery_falls_back_to_area_when_no_floors(hass: HomeAssistant) -> None:
+    area_reg = ar.async_get(hass)
+    ent_reg = er.async_get(hass)
+    a_kitchen = area_reg.async_create("Kitchen")
+
+    e1 = ent_reg.async_get_or_create("light", "demo", "k1", suggested_object_id="kitchen")
+    ent_reg.async_update_entity(e1.entity_id, area_id=a_kitchen.id)
+
+    hass.states.async_set("light.kitchen", "off", {"friendly_name": "Kitchen"})
+    hass.states.async_set("light.porch", "off", {"friendly_name": "Porch"})
+
+    result = async_discover_devices(hass)
+    assert result["grouping"] == "area"
+    assert [g["name"] for g in result["groups"]] == ["Kitchen", "Unassigned"]
+
+
+def test_capabilities_kelvin_clamp_and_target_expansion(hass: HomeAssistant) -> None:
+    floor_reg = fr.async_get(hass)
+    area_reg = ar.async_get(hass)
+    label_reg = lr.async_get(hass)
+    ent_reg = er.async_get(hass)
+
+    f1 = floor_reg.async_create("Downstairs", level=0)
+    a1 = area_reg.async_create("Lounge", floor_id=f1.floor_id)
+    lbl = label_reg.async_create("Lamps")
+
+    e1 = ent_reg.async_get_or_create("light", "demo", "l1", suggested_object_id="l1")
+    ent_reg.async_update_entity(e1.entity_id, area_id=a1.id, labels={lbl.label_id})
+
+    hass.states.async_set(
+        "light.l1",
+        "on",
+        {
+            "supported_color_modes": ["color_temp"],
+            "min_color_temp_kelvin": 2700,
+            "max_color_temp_kelvin": 4000,
+        },
+    )
+    hass.states.async_set("light.l2", "off", {"supported_color_modes": ["onoff"]})
+    hass.states.async_set("light.grp", "on", {"entity_id": ["light.l1", "light.l2"]})
+
+    caps1 = get_entity_capabilities(hass, "light.l1")
+    assert caps1.is_dimmable is True
+    assert caps1.supports_color_temp is True
+    assert clamp_kelvin(2000, caps1) == 2700
+    assert clamp_kelvin(6000, caps1) == 4000
+
+    caps2 = get_entity_capabilities(hass, "light.l2")
+    assert caps2.is_dimmable is False
+    assert caps2.supports_color_temp is False
+
+    # Expand light group, area, floor, label, and 'all'
+    assert expand_target_entities(hass, {"entity_id": "light.grp"}, domain_filter="light") == {
+        "light.l1",
+        "light.l2",
+    }
+    assert expand_target_entities(hass, {"area_id": a1.id}, domain_filter="light") == {"light.l1"}
+    assert expand_target_entities(hass, {"floor_id": f1.floor_id}, domain_filter="light") == {
+        "light.l1"
+    }
+    assert expand_target_entities(hass, {"label_id": lbl.label_id}, domain_filter="light") == {
+        "light.l1"
+    }
+    assert "light.l1" in expand_target_entities(hass, {"entity_id": "all"}, domain_filter="light")

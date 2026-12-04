@@ -1,0 +1,607 @@
+"""Perceptual smooth fade engine with capability routing and per-lamp hand-off."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import time
+from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+from homeassistant.const import (
+    EVENT_STATE_CHANGED,
+    STATE_OFF,
+    STATE_ON,
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
+)
+from homeassistant.core import Event, HomeAssistant, State, callback
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.util import dt as dt_util
+
+from .const import (
+    ACTION_OFF,
+    ACTION_ON,
+    EVENT_FADE_COMPLETED,
+    FADE_IGNITION_TIMEOUT_SECONDS,
+    FADE_OFF_GAMMA,
+    FADE_ON_GAMMA,
+    FADE_SLOW,
+    MAX_FADE_DURATION,
+    MIN_FADE_DURATION,
+)
+from .discovery import EntityCapabilities, clamp_kelvin, get_entity_capabilities
+from .rescue import FadeRescueManager
+
+_LOGGER = logging.getLogger(__name__)
+
+
+def _brightness_to_pct(brightness: Any) -> int | None:
+    if isinstance(brightness, int | float):
+        return max(1, min(100, round(float(brightness) * 100.0 / 255.0)))
+    return None
+
+
+@dataclass
+class ActiveFade:
+    """State of a running smooth fade task."""
+
+    fade_id: str
+    direction: str
+    schedule_id: str | None
+    active_lamps: set[str]
+    started_at: str
+    dropped_lamps: set[str] = field(default_factory=set)
+    task: asyncio.Task[None] | None = None
+
+
+class FadeEngine:
+    """Executes instant and perceptual smooth fades across heterogeneous lights & switches."""
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        rescue_manager: FadeRescueManager,
+        *,
+        ignition_timeout: float = FADE_IGNITION_TIMEOUT_SECONDS,
+        sleep_fn: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
+        self._hass = hass
+        self._rescue = rescue_manager
+        self._ignition_timeout = ignition_timeout
+        self._sleep = sleep_fn
+        self._active_fades: dict[str, ActiveFade] = {}
+
+    @property
+    def active_fades(self) -> list[dict[str, Any]]:
+        """Return JSON-serializable summaries of currently running fades."""
+        return [
+            {
+                "fade_id": fade.fade_id,
+                "schedule_id": fade.schedule_id,
+                "direction": fade.direction,
+                "entities": sorted(fade.active_lamps),
+                "started_at": fade.started_at,
+            }
+            for fade in self._active_fades.values()
+            if fade.active_lamps
+        ]
+
+    async def _async_safe_call(
+        self, domain: str, service: str, service_data: dict[str, Any]
+    ) -> bool:
+        """Call a HA service per-entity so one failing bulb never aborts the rest."""
+        try:
+            await self._hass.services.async_call(domain, service, service_data, blocking=True)
+        except HomeAssistantError as err:
+            _LOGGER.warning(
+                "Service call %s.%s failed for %s: %s",
+                domain,
+                service,
+                service_data.get("entity_id"),
+                err,
+            )
+            return False
+        return True
+
+    def _drop_from_fade(self, fade: ActiveFade, entities: set[str]) -> bool:
+        overlap = fade.active_lamps & entities
+        if not overlap:
+            return False
+        fade.active_lamps -= overlap
+        fade.dropped_lamps |= overlap
+        if not fade.active_lamps and fade.task is not None and not fade.task.done():
+            fade.task.cancel()
+        return True
+
+    def _handoff_entities(self, entities: set[str]) -> None:
+        """Remove entities from any older running fade tasks so two fades never fight."""
+        for fade in list(self._active_fades.values()):
+            self._drop_from_fade(fade, entities)
+
+    def cancel_fade(
+        self,
+        *,
+        fade_id: str | None = None,
+        entity_id: str | None = None,
+    ) -> int:
+        """Cancel matching running fade(s) by fade_id, entity_id, or all if both omitted."""
+        cancelled = 0
+        for fid, fade in list(self._active_fades.items()):
+            if fade_id is not None and fid != fade_id:
+                continue
+            if entity_id is not None:
+                if self._drop_from_fade(fade, {entity_id}):
+                    cancelled += 1
+            elif fade.task is not None and not fade.task.done():
+                fade.task.cancel()
+                cancelled += 1
+        return cancelled
+
+    async def async_stop(self) -> None:
+        """Cancel and await all active fade tasks."""
+        tasks = [
+            fade.task
+            for fade in list(self._active_fades.values())
+            if fade.task is not None and not fade.task.done()
+        ]
+        for task in tasks:
+            task.cancel()
+        for task in tasks:
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        self._active_fades.clear()
+
+    async def _async_dispatch_instant_entity(
+        self,
+        eid: str,
+        state: State,
+        caps: EntityCapabilities,
+        *,
+        action: str,
+        brightness: int,
+        color_temp: int | None,
+        include_already_on: bool,
+        default_transition: int,
+    ) -> None:
+        """Execute an instant switch or light command respecting hardware capabilities."""
+        if caps.domain == "switch":
+            svc = "turn_on" if action == ACTION_ON else "turn_off"
+            await self._async_safe_call("switch", svc, {"entity_id": eid})
+            return
+
+        if caps.domain != "light":
+            return
+
+        if action == ACTION_OFF:
+            svc_data: dict[str, Any] = {"entity_id": eid}
+            if caps.is_dimmable and default_transition > 0:
+                svc_data["transition"] = default_transition
+            await self._async_safe_call("light", "turn_off", svc_data)
+            return
+
+        if not include_already_on and state.state == STATE_ON:
+            return
+        svc_data = {"entity_id": eid}
+        if caps.is_dimmable:
+            svc_data["brightness_pct"] = max(1, min(100, int(brightness)))
+            if caps.supports_color_temp and color_temp is not None:
+                svc_data["color_temp_kelvin"] = clamp_kelvin(color_temp, caps)
+            if default_transition > 0:
+                svc_data["transition"] = default_transition
+        await self._async_safe_call("light", "turn_on", svc_data)
+
+    async def async_execute_schedule_leg(
+        self,
+        schedule: Mapping[str, Any],
+        *,
+        action: str,
+        settings: Mapping[str, Any],
+    ) -> asyncio.Task[None] | None:
+        """Execute a schedule's start or auto-off leg using instant or smooth fade."""
+        entities = list(schedule.get("entities") or [])
+        if not entities:
+            return None
+
+        fade_type = str(schedule.get("fade_type") or "fast")
+        fade_duration = int(schedule.get("fade_duration", 0))
+        brightness = int(schedule.get("brightness", 100))
+        color_temp = schedule.get("color_temp")
+        kelvin = int(color_temp) if color_temp is not None else None
+        include_already_on = bool(schedule.get("include_already_on", True))
+        schedule_id = str(schedule.get("id") or "") or None
+
+        if fade_type == FADE_SLOW and fade_duration > 0:
+            return await self.async_start_fade(
+                entities=entities,
+                direction=action,
+                duration_minutes=fade_duration,
+                target_brightness=brightness,
+                target_kelvin=kelvin,
+                include_already_on=include_already_on,
+                schedule_id=schedule_id,
+                settings=settings,
+            )
+
+        await self.async_execute_instant(
+            entities=entities,
+            action=action,
+            brightness=brightness,
+            color_temp=kelvin,
+            include_already_on=include_already_on,
+            default_transition=int(settings.get("default_transition", 1)),
+        )
+        return None
+
+    async def async_execute_instant(
+        self,
+        *,
+        entities: Sequence[str],
+        action: str,
+        brightness: int = 100,
+        color_temp: int | None = None,
+        include_already_on: bool = True,
+        default_transition: int = 1,
+    ) -> None:
+        """Execute an immediate on/off across entities with full capability routing."""
+        self._handoff_entities(set(entities))
+        for eid in entities:
+            state = self._hass.states.get(eid)
+            if state is None or state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+                _LOGGER.debug("Skipping unavailable entity %s", eid)
+                continue
+            caps = get_entity_capabilities(self._hass, eid, state=state)
+            await self._async_dispatch_instant_entity(
+                eid,
+                state,
+                caps,
+                action=action,
+                brightness=brightness,
+                color_temp=color_temp,
+                include_already_on=include_already_on,
+                default_transition=default_transition,
+            )
+
+    def _launch_fade(
+        self,
+        fade: ActiveFade,
+        coro_factory: Callable[[ActiveFade], Coroutine[Any, Any, None]],
+    ) -> asyncio.Task[None]:
+        """Register an ActiveFade and run it with unified cancellation & completion event."""
+
+        async def _runner() -> None:
+            cancelled = False
+            try:
+                await coro_factory(fade)
+            except asyncio.CancelledError:
+                cancelled = True
+                raise
+            finally:
+                self._active_fades.pop(fade.fade_id, None)
+                self._hass.bus.async_fire(
+                    EVENT_FADE_COMPLETED,
+                    {
+                        "fade_id": fade.fade_id,
+                        "schedule_id": fade.schedule_id,
+                        "direction": fade.direction,
+                        "completed_entities": sorted(fade.active_lamps),
+                        "dropped_entities": sorted(fade.dropped_lamps),
+                        "cancelled": cancelled,
+                    },
+                )
+
+        self._active_fades[fade.fade_id] = fade
+        task = self._hass.async_create_task(_runner())
+        fade.task = task
+        return task
+
+    async def async_start_fade(
+        self,
+        *,
+        entities: Sequence[str],
+        direction: str,
+        duration_minutes: int,
+        target_brightness: int = 100,
+        target_kelvin: int | None = None,
+        include_already_on: bool = True,
+        schedule_id: str | None = None,
+        settings: Mapping[str, Any] | None = None,
+        fade_id: str | None = None,
+    ) -> asyncio.Task[None] | None:
+        """Handle instant targets immediately and launch a background smooth fade for dimmable lights."""
+        cfg = settings or {}
+        dur_min = max(MIN_FADE_DURATION, min(MAX_FADE_DURATION, int(duration_minutes)))
+        step_seconds = max(1, int(cfg.get("fade_step_seconds", 6)))
+        tolerance = max(1, int(cfg.get("fade_override_tolerance_pct", 15)))
+        target_pct = max(1, min(100, int(target_brightness)))
+
+        self._handoff_entities(set(entities))
+
+        dimmable_caps: dict[str, EntityCapabilities] = {}
+        for eid in entities:
+            state = self._hass.states.get(eid)
+            if state is None or state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+                _LOGGER.debug("Skipping unavailable entity %s during fade", eid)
+                continue
+
+            caps = get_entity_capabilities(self._hass, eid, state=state)
+            if caps.domain == "light" and caps.is_dimmable:
+                dimmable_caps[eid] = caps
+            else:
+                await self._async_dispatch_instant_entity(
+                    eid,
+                    state,
+                    caps,
+                    action=direction,
+                    brightness=target_pct,
+                    color_temp=target_kelvin,
+                    include_already_on=include_already_on,
+                    default_transition=0,
+                )
+
+        if not dimmable_caps:
+            return None
+
+        fid = fade_id or f"{schedule_id or 'fade'}_{direction}_{int(time.monotonic() * 1000)}"
+
+        if direction == ACTION_ON:
+            off_lamps: set[str] = set()
+            glide_start: dict[str, tuple[int, int | None]] = {}
+            for eid, caps in dimmable_caps.items():
+                state = self._hass.states.get(eid)
+                if state is None:
+                    continue
+                if state.state == STATE_OFF:
+                    off_lamps.add(eid)
+                elif state.state == STATE_ON and include_already_on:
+                    start_pct = _brightness_to_pct(state.attributes.get("brightness")) or 100
+                    start_k = (
+                        int(state.attributes["color_temp_kelvin"])
+                        if caps.supports_color_temp
+                        and isinstance(state.attributes.get("color_temp_kelvin"), int | float)
+                        else None
+                    )
+                    glide_start[eid] = (start_pct, start_k)
+
+            active_set = off_lamps | set(glide_start.keys())
+            if not active_set:
+                return None
+
+            fade = ActiveFade(
+                fade_id=fid,
+                direction=ACTION_ON,
+                schedule_id=schedule_id,
+                active_lamps=set(active_set),
+                started_at=dt_util.now().isoformat(),
+            )
+            return self._launch_fade(
+                fade,
+                lambda f: self._async_run_fade_on(
+                    fade=f,
+                    dimmable_caps=dimmable_caps,
+                    off_lamps=off_lamps,
+                    glide_start=glide_start,
+                    duration_minutes=dur_min,
+                    step_seconds=step_seconds,
+                    tolerance=tolerance,
+                    target_pct=target_pct,
+                    target_kelvin=target_kelvin,
+                ),
+            )
+
+        # direction == ACTION_OFF: record t=0 rescue snapshots BEFORE stepping down
+        start_pcts: dict[str, int] = {}
+        for eid, caps in dimmable_caps.items():
+            state = self._hass.states.get(eid)
+            if state is None or state.state != STATE_ON:
+                continue
+            start_pct = _brightness_to_pct(state.attributes.get("brightness")) or 100
+            start_pcts[eid] = start_pct
+            snapshot: dict[str, Any] = {"brightness_pct": start_pct}
+            ct_k = state.attributes.get("color_temp_kelvin")
+            hs_c = state.attributes.get("hs_color")
+            if caps.supports_color_temp and isinstance(ct_k, int | float):
+                snapshot["color_temp_kelvin"] = int(ct_k)
+            elif caps.supports_color and isinstance(hs_c, list | tuple) and len(hs_c) == 2:
+                snapshot["hs_color"] = [float(hs_c[0]), float(hs_c[1])]
+            await self._rescue.async_record_snapshot(eid, snapshot)
+
+        if not start_pcts:
+            return None
+
+        fade = ActiveFade(
+            fade_id=fid,
+            direction=ACTION_OFF,
+            schedule_id=schedule_id,
+            active_lamps=set(start_pcts.keys()),
+            started_at=dt_util.now().isoformat(),
+        )
+        return self._launch_fade(
+            fade,
+            lambda f: self._async_run_fade_off(
+                fade=f,
+                start_pcts=start_pcts,
+                duration_minutes=dur_min,
+                step_seconds=step_seconds,
+                tolerance=tolerance,
+            ),
+        )
+
+    async def _async_wait_for_ignition(self, off_lamps: set[str]) -> bool:
+        """Wait up to ignition_timeout seconds for at least one ignited lamp to report ON."""
+        if any(
+            (st := self._hass.states.get(eid)) is not None and st.state == STATE_ON
+            for eid in off_lamps
+        ):
+            return True
+
+        ready = asyncio.Event()
+
+        @callback
+        def _on_state(event: Event) -> None:
+            eid = event.data.get("entity_id")
+            new_st = event.data.get("new_state")
+            if eid in off_lamps and new_st is not None and new_st.state == STATE_ON:
+                ready.set()
+
+        unsub = self._hass.bus.async_listen(EVENT_STATE_CHANGED, _on_state)
+        try:
+            await asyncio.wait_for(ready.wait(), timeout=self._ignition_timeout)
+            return True
+        except TimeoutError:
+            return False
+        finally:
+            unsub()
+
+    async def _async_run_fade_on(
+        self,
+        *,
+        fade: ActiveFade,
+        dimmable_caps: dict[str, EntityCapabilities],
+        off_lamps: set[str],
+        glide_start: dict[str, tuple[int, int | None]],
+        duration_minutes: int,
+        step_seconds: int,
+        tolerance: int,
+        target_pct: int,
+        target_kelvin: int | None,
+    ) -> None:
+        # Step 0: gently ignite off lamps at 1% with transition: 2
+        if off_lamps:
+            for eid in sorted(off_lamps):
+                if eid not in fade.active_lamps:
+                    continue
+                caps = dimmable_caps[eid]
+                ignite_data: dict[str, Any] = {
+                    "entity_id": eid,
+                    "brightness_pct": 1,
+                    "transition": 2,
+                }
+                if caps.supports_color_temp and target_kelvin is not None:
+                    ignite_data["color_temp_kelvin"] = clamp_kelvin(target_kelvin, caps)
+                await self._async_safe_call("light", "turn_on", ignite_data)
+            ignited = await self._async_wait_for_ignition(off_lamps & fade.active_lamps)
+            if not ignited:
+                # Zero off lamps woke up within ignition timeout; drop them cleanly
+                for eid in list(off_lamps & fade.active_lamps):
+                    fade.active_lamps.discard(eid)
+                    fade.dropped_lamps.add(eid)
+
+        total_steps = max(1, round(duration_minutes * 60 / step_seconds))
+        expected_prev: dict[str, int] = {eid: 1 for eid in off_lamps}
+        for eid, (start_pct, _start_k) in glide_start.items():
+            expected_prev[eid] = start_pct
+
+        for i in range(1, total_steps + 1):
+            for eid in list(fade.active_lamps):
+                state = self._hass.states.get(eid)
+                if state is None or state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+                    fade.active_lamps.discard(eid)
+                    fade.dropped_lamps.add(eid)
+                    continue
+                # Wait until step 2 to check STATE_ON for off_lamps so slower-reporting bulbs aren't dropped
+                if (eid in glide_start or i > 1) and state.state != STATE_ON:
+                    fade.active_lamps.discard(eid)
+                    fade.dropped_lamps.add(eid)
+                    continue
+                if (
+                    i > 1
+                    and (cur_pct := _brightness_to_pct(state.attributes.get("brightness")))
+                    is not None
+                    and (
+                        (eid in off_lamps and cur_pct > expected_prev[eid] + tolerance)
+                        or (eid in glide_start and abs(cur_pct - expected_prev[eid]) > tolerance)
+                    )
+                ):
+                    fade.active_lamps.discard(eid)
+                    fade.dropped_lamps.add(eid)
+
+            if not fade.active_lamps:
+                break
+
+            frac = i / total_steps
+            for eid in sorted(fade.active_lamps):
+                caps = dimmable_caps[eid]
+                if eid in off_lamps:
+                    next_pct = max(1, min(100, round(1 + (target_pct - 1) * (frac**FADE_ON_GAMMA))))
+                    svc_data: dict[str, Any] = {
+                        "entity_id": eid,
+                        "brightness_pct": next_pct,
+                        "transition": step_seconds,
+                    }
+                    if caps.supports_color_temp and target_kelvin is not None:
+                        svc_data["color_temp_kelvin"] = clamp_kelvin(target_kelvin, caps)
+                else:
+                    start_pct, start_k = glide_start[eid]
+                    next_pct = max(1, min(100, round(start_pct + (target_pct - start_pct) * frac)))
+                    svc_data = {
+                        "entity_id": eid,
+                        "brightness_pct": next_pct,
+                        "transition": step_seconds,
+                    }
+                    if caps.supports_color_temp and target_kelvin is not None:
+                        clamped_target = clamp_kelvin(target_kelvin, caps)
+                        next_k = (
+                            round(start_k + (clamped_target - start_k) * frac)
+                            if start_k is not None
+                            else clamped_target
+                        )
+                        svc_data["color_temp_kelvin"] = clamp_kelvin(next_k, caps)
+
+                await self._async_safe_call("light", "turn_on", svc_data)
+                expected_prev[eid] = next_pct
+
+            if i < total_steps:
+                await self._sleep(step_seconds)
+
+    async def _async_run_fade_off(
+        self,
+        *,
+        fade: ActiveFade,
+        start_pcts: dict[str, int],
+        duration_minutes: int,
+        step_seconds: int,
+        tolerance: int,
+    ) -> None:
+        total_steps = max(1, round(duration_minutes * 60 / step_seconds))
+        expected_prev = dict(start_pcts)
+
+        for i in range(1, total_steps + 1):
+            for eid in list(fade.active_lamps):
+                state = self._hass.states.get(eid)
+                if state is None or state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN, STATE_OFF):
+                    # Mid-fade manual OFF intentionally preserves original t=0 rescue snapshot
+                    fade.active_lamps.discard(eid)
+                    fade.dropped_lamps.add(eid)
+                    continue
+                if (
+                    i > 1
+                    and (cur_pct := _brightness_to_pct(state.attributes.get("brightness")))
+                    is not None
+                    and cur_pct > expected_prev[eid] + tolerance
+                ):
+                    fade.active_lamps.discard(eid)
+                    fade.dropped_lamps.add(eid)
+                    await self._rescue.async_clear_lamp(eid)
+
+            if not fade.active_lamps:
+                break
+
+            if i < total_steps:
+                frac = i / total_steps
+                for eid in sorted(fade.active_lamps):
+                    next_pct = max(1, round(start_pcts[eid] * ((1.0 - frac) ** FADE_OFF_GAMMA)))
+                    await self._async_safe_call(
+                        "light",
+                        "turn_on",
+                        {"entity_id": eid, "brightness_pct": next_pct, "transition": step_seconds},
+                    )
+                    expected_prev[eid] = next_pct
+                await self._sleep(step_seconds)
+            else:
+                # CRITICAL HARDWARE INVARIANT (LIFX UDP bounce guard):
+                # Omit 'transition' on the final 1% -> off light.turn_off call.
+                for eid in sorted(fade.active_lamps):
+                    await self._async_safe_call("light", "turn_off", {"entity_id": eid})
