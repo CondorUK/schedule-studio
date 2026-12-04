@@ -28,8 +28,10 @@ scripts/dev_ha_config/scripts.yaml
 scripts/dev_ha_config/scenes.yaml
 scripts/dev_ha_config/secrets.yaml
 
-# OS / Editor
+# OS / Editor / Local AI context (keep public HACS repo clean)
 .DS_Store
 Thumbs.db
 .vscode/
 .idea/
+GEMINI.md
+.agents/
