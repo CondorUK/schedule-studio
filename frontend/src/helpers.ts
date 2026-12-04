@@ -1,0 +1,365 @@
+import type {
+  ConflictItem,
+  ScheduleItem,
+  StudioSettings,
+  WeekdayKey,
+} from "./types.ts";
+
+export const WEEKDAYS: readonly { key: WeekdayKey; short: string; label: string }[] = [
+  { key: "mon", short: "M", label: "Mon" },
+  { key: "tue", short: "T", label: "Tue" },
+  { key: "wed", short: "W", label: "Wed" },
+  { key: "thu", short: "T", label: "Thu" },
+  { key: "fri", short: "F", label: "Fri" },
+  { key: "sat", short: "S", label: "Sat" },
+  { key: "sun", short: "S", label: "Sun" },
+];
+
+const JS_DAY_TO_KEY: readonly WeekdayKey[] = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+const SHORT_MONTHS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+];
+
+export function parseHhmm(value: string | null | undefined): number | null {
+  if (!value) return null;
+  const parts = value.trim().split(":");
+  if (parts.length !== 2) return null;
+  const h = Number(parts[0]);
+  const m = Number(parts[1]);
+  if (!Number.isInteger(h) || !Number.isInteger(m) || h < 0 || h > 23 || m < 0 || m > 59) {
+    return null;
+  }
+  return h * 60 + m;
+}
+
+export function formatHhmm(minutes: number): string {
+  const clamped = Math.max(0, Math.min(1439, Math.round(minutes)));
+  const h = String(Math.floor(clamped / 60)).padStart(2, "0");
+  const m = String(clamped % 60).padStart(2, "0");
+  return `${h}:${m}`;
+}
+
+export function kelvinToRgb(kelvin: number): string {
+  const k = Math.max(2000, Math.min(6500, kelvin));
+  const t = (k - 2000) / 4500;
+  // Smooth perceptual ramp: 2000K warm amber -> 4000K warm white -> 6500K crisp daylight blue-white
+  const r = Math.round(255 - Math.max(0, t - 0.55) * 90);
+  const g = Math.round(140 + Math.min(1, t * 1.4) * 98);
+  const b = Math.round(55 + Math.pow(t, 1.35) * 200);
+  return `${r}, ${g}, ${b}`;
+}
+
+export interface ScheduleBucket {
+  key: "morning" | "afternoon" | "evening" | "night";
+  label: string;
+  icon: string;
+  items: ScheduleItem[];
+}
+
+export function bucketSchedules(
+  schedules: readonly ScheduleItem[],
+  buckets: StudioSettings["buckets"],
+): ScheduleBucket[] {
+  const mStart = parseHhmm(buckets.morning) ?? 300;
+  const aStart = parseHhmm(buckets.afternoon) ?? 720;
+  const eStart = parseHhmm(buckets.evening) ?? 960;
+  const nStart = parseHhmm(buckets.night) ?? 1260;
+
+  const groups: Record<ScheduleBucket["key"], ScheduleBucket> = {
+    morning: { key: "morning", label: "Morning", icon: "mdi:weather-sunset-up", items: [] },
+    afternoon: { key: "afternoon", label: "Afternoon", icon: "mdi:weather-sunny", items: [] },
+    evening: { key: "evening", label: "Evening", icon: "mdi:weather-sunset-down", items: [] },
+    night: { key: "night", label: "Bedtime", icon: "mdi:weather-night", items: [] },
+  };
+
+  for (const sched of schedules) {
+    const min = parseHhmm(sched.resolved_start_time ?? sched.time) ?? 0;
+    let target: ScheduleBucket["key"] = "night";
+    if (min >= mStart && min < aStart) target = "morning";
+    else if (min >= aStart && min < eStart) target = "afternoon";
+    else if (min >= eStart && min < nStart) target = "evening";
+    groups[target].items.push(sched);
+  }
+
+  for (const grp of Object.values(groups)) {
+    grp.items.sort(
+      (a, b) =>
+        (parseHhmm(a.resolved_start_time ?? a.time) ?? 0) -
+        (parseHhmm(b.resolved_start_time ?? b.time) ?? 0),
+    );
+  }
+
+  return [groups.morning, groups.afternoon, groups.evening, groups.night].filter(
+    (g) => g.items.length > 0,
+  );
+}
+
+function parseUtcDate(iso: string): Date {
+  const [y, m, d] = iso.split("-").map(Number);
+  return new Date(Date.UTC(y, (m || 1) - 1, d || 1));
+}
+
+function toIsoDate(dt: Date): string {
+  const y = dt.getUTCFullYear();
+  const m = String(dt.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(dt.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+export function formatShortDate(iso: string): string {
+  if (!iso || iso.length < 10) return "";
+  const dt = parseUtcDate(iso);
+  return `${dt.getUTCDate()} ${SHORT_MONTHS[dt.getUTCMonth()]}`;
+}
+
+export function addDaysIso(iso: string, delta: number): string {
+  const dt = parseUtcDate(iso);
+  dt.setUTCDate(dt.getUTCDate() + delta);
+  return toIsoDate(dt);
+}
+
+export function weekdayFromIso(iso: string): WeekdayKey {
+  return JS_DAY_TO_KEY[parseUtcDate(iso).getUTCDay()];
+}
+
+export function upcomingWeekdayDates(todayIso: string): {
+  key: WeekdayKey;
+  short: string;
+  label: string;
+  iso: string;
+  isToday: boolean;
+  shortDate: string;
+}[] {
+  const byKey = new Map<WeekdayKey, { iso: string; isToday: boolean }>();
+  for (let offset = 0; offset < 7; offset += 1) {
+    const iso = addDaysIso(todayIso, offset);
+    byKey.set(weekdayFromIso(iso), { iso, isToday: offset === 0 });
+  }
+  return WEEKDAYS.map((w) => {
+    const entry = byKey.get(w.key) ?? { iso: todayIso, isToday: false };
+    return {
+      ...w,
+      iso: entry.iso,
+      isToday: entry.isToday,
+      shortDate: formatShortDate(entry.iso),
+    };
+  });
+}
+
+export interface TimelineBar {
+  key: string;
+  schedule: ScheduleItem;
+  leftPct: number;
+  widthPct: number;
+  fadeInPct: number;
+  fadeOutPct: number;
+  isSpan: boolean;
+  isOvernightTail: boolean;
+  hasConflict: boolean;
+  oneOffLabel: string;
+  timeRangeLabel: string;
+}
+
+export function buildTimelineBars(
+  schedules: readonly ScheduleItem[],
+  dayKey: WeekdayKey,
+  todayIso: string,
+  conflicts: readonly ConflictItem[],
+): TimelineBar[] {
+  const upcoming = upcomingWeekdayDates(todayIso);
+  const selectedDay = upcoming.find((d) => d.key === dayKey);
+  const targetIso = selectedDay?.iso ?? todayIso;
+  const prevIso = addDaysIso(targetIso, -1);
+  const prevKey = weekdayFromIso(prevIso);
+
+  const conflictIds = new Set<string>();
+  for (const c of conflicts) {
+    if (c.days.includes(dayKey)) {
+      conflictIds.add(c.schedule_a_id);
+      conflictIds.add(c.schedule_b_id);
+    }
+  }
+
+  const bars: TimelineBar[] = [];
+
+  for (const sched of schedules) {
+    if (!sched.enabled) continue;
+    const startMin = parseHhmm(sched.resolved_start_time ?? sched.time);
+    if (startMin === null) continue;
+    const offMin =
+      sched.has_off_time && sched.action === "on"
+        ? parseHhmm(sched.resolved_off_time ?? sched.off_time)
+        : null;
+    const isOvernight = offMin !== null && offMin < startMin;
+    const fadeMin = sched.fade_type === "slow" ? Math.max(0, sched.fade_duration) : 0;
+
+    const startsOnDay = sched.is_one_off
+      ? sched.one_off_date === targetIso
+      : sched.days.includes(dayKey);
+    const tailFromPrev =
+      isOvernight &&
+      (sched.is_one_off ? sched.one_off_date === prevIso : sched.days.includes(prevKey));
+
+    const oneOffLabel = sched.is_one_off ? formatShortDate(sched.one_off_date) : "";
+    const hasConflict = conflictIds.has(sched.id);
+
+    if (tailFromPrev && offMin !== null && offMin > 0) {
+      const widthPct = (offMin / 1440) * 100;
+      const fadeOutPct = fadeMin > 0 ? Math.min(widthPct, (fadeMin / 1440) * 100) : 0;
+      bars.push({
+        key: `${sched.id}_tail`,
+        schedule: sched,
+        leftPct: 0,
+        widthPct,
+        fadeInPct: 0,
+        fadeOutPct,
+        isSpan: true,
+        isOvernightTail: true,
+        hasConflict,
+        oneOffLabel,
+        timeRangeLabel: `00:00 → ${formatHhmm(offMin)}`,
+      });
+    }
+
+    if (startsOnDay) {
+      const leftPct = (startMin / 1440) * 100;
+      if (offMin !== null) {
+        const endMin = isOvernight ? 1440 : Math.max(startMin + 15, offMin);
+        const widthPct = Math.max(1.2, ((endMin - startMin) / 1440) * 100);
+        const fadeInPct = fadeMin > 0 ? Math.min(widthPct, (fadeMin / 1440) * 100) : 0;
+        const fadeOutPct =
+          !isOvernight && fadeMin > 0 ? Math.min(widthPct, (fadeMin / 1440) * 100) : 0;
+        bars.push({
+          key: `${sched.id}_head`,
+          schedule: sched,
+          leftPct,
+          widthPct: Math.min(100 - leftPct, widthPct),
+          fadeInPct,
+          fadeOutPct,
+          isSpan: true,
+          isOvernightTail: false,
+          hasConflict,
+          oneOffLabel,
+          timeRangeLabel: `${formatHhmm(startMin)} → ${formatHhmm(offMin)}${isOvernight ? " (+1d)" : ""}`,
+        });
+      } else {
+        const spanMin = Math.max(20, fadeMin);
+        const widthPct = Math.min(100 - leftPct, (spanMin / 1440) * 100);
+        bars.push({
+          key: `${sched.id}_pt`,
+          schedule: sched,
+          leftPct,
+          widthPct,
+          fadeInPct: sched.action === "on" && fadeMin > 0 ? widthPct : 0,
+          fadeOutPct: sched.action === "off" && fadeMin > 0 ? widthPct : 0,
+          isSpan: false,
+          isOvernightTail: false,
+          hasConflict,
+          oneOffLabel,
+          timeRangeLabel: `${formatHhmm(startMin)}${fadeMin > 0 ? ` (${fadeMin}m fade)` : ""}`,
+        });
+      }
+    }
+  }
+
+  bars.sort((a, b) => a.leftPct - b.leftPct || a.schedule.name.localeCompare(b.schedule.name));
+  return bars;
+}
+
+export function createEmptyDraft(settings: StudioSettings, todayIso: string): ScheduleItem {
+  return {
+    id: "",
+    name: "",
+    enabled: true,
+    is_one_off: false,
+    one_off_date: todayIso,
+    skip_date: "",
+    skip_mode: "",
+    trigger_type: "time",
+    time: "18:00",
+    sun_offset: 0,
+    has_earliest: false,
+    earliest_time: "16:00",
+    has_latest: false,
+    latest_time: "20:30",
+    has_off_time: false,
+    off_trigger_type: "time",
+    off_time: "22:30",
+    off_sun_offset: 0,
+    off_has_earliest: false,
+    off_earliest_time: "",
+    off_has_latest: false,
+    off_latest_time: "",
+    days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+    action: "on",
+    fade_type: "slow",
+    fade_duration: 5,
+    brightness: 75,
+    color_preset: "warm",
+    color_temp: settings.presets.warm ?? 3000,
+    include_already_on: true,
+    entities: [],
+  };
+}
+
+const COMPARED_FIELDS: (keyof ScheduleItem)[] = [
+  "name",
+  "enabled",
+  "is_one_off",
+  "one_off_date",
+  "trigger_type",
+  "time",
+  "sun_offset",
+  "has_earliest",
+  "earliest_time",
+  "has_latest",
+  "latest_time",
+  "has_off_time",
+  "off_trigger_type",
+  "off_time",
+  "off_sun_offset",
+  "off_has_earliest",
+  "off_earliest_time",
+  "off_has_latest",
+  "off_latest_time",
+  "days",
+  "action",
+  "fade_type",
+  "fade_duration",
+  "brightness",
+  "color_preset",
+  "color_temp",
+  "include_already_on",
+  "entities",
+];
+
+export function isDraftDirty(draft: ScheduleItem, saved: ScheduleItem | null): boolean {
+  if (!saved) return true;
+  for (const field of COMPARED_FIELDS) {
+    if (JSON.stringify(draft[field]) !== JSON.stringify(saved[field])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function describeSkipAction(schedule: ScheduleItem): string {
+  if (schedule.next_run_leg === "off") {
+    return `This schedule is currently mid-cycle. Skipping will suppress only the upcoming Auto-Off (${schedule.resolved_off_time ?? schedule.off_time}).`;
+  }
+  if (schedule.has_off_time && schedule.action === "on") {
+    return `Skipping will suppress the next Start (${schedule.resolved_start_time ?? schedule.time}) and its paired Auto-Off (${schedule.resolved_off_time ?? schedule.off_time}).`;
+  }
+  return `Skipping will suppress the next scheduled run at ${schedule.resolved_start_time ?? schedule.time}.`;
+}

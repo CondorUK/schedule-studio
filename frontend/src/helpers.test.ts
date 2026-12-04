@@ -1,0 +1,155 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  bucketSchedules,
+  buildTimelineBars,
+  createEmptyDraft,
+  describeSkipAction,
+  isDraftDirty,
+  kelvinToRgb,
+} from "./helpers.ts";
+import type { ConflictItem, ScheduleItem, StudioSettings } from "./types.ts";
+
+const SETTINGS: StudioSettings = {
+  buckets: { morning: "05:00", afternoon: "12:00", evening: "16:00", night: "21:00" },
+  presets: { cosy: 2500, warm: 3000, neutral: 4000, daylight: 5000 },
+  default_transition: 1,
+  enable_sun_triggers: true,
+  include_all_switches: false,
+  hidden_entities: [],
+  fade_rescue_enabled: true,
+  fade_step_seconds: 6,
+  fade_override_tolerance_pct: 15,
+  rescue_off_dwell_seconds: 5,
+};
+
+function makeSched(overrides: Partial<ScheduleItem>): ScheduleItem {
+  return {
+    ...createEmptyDraft(SETTINGS, "2026-12-07"),
+    id: "s1",
+    name: "Test",
+    days: ["mon"],
+    time: "18:00",
+    resolved_start_time: "18:00",
+    resolved_off_time: null,
+    entities: ["light.lamp"],
+    ...overrides,
+  };
+}
+
+test("kelvinToRgb maps warm amber to cool white", () => {
+  const [wr, , wb] = kelvinToRgb(2000).split(",").map(Number);
+  const [, , cb] = kelvinToRgb(6500).split(",").map(Number);
+  assert.ok(wr > wb, `expected warm r(${wr}) > b(${wb})`);
+  assert.ok(cb >= 200, `expected cool b(${cb}) >= 200`);
+});
+
+test("bucketSchedules groups into Morning, Afternoon, Evening, Bedtime sorted ascending", () => {
+  const items = [
+    makeSched({ id: "late", resolved_start_time: "22:30" }),
+    makeSched({ id: "early_am", resolved_start_time: "01:00" }),
+    makeSched({ id: "morn", resolved_start_time: "06:30" }),
+    makeSched({ id: "aft", resolved_start_time: "13:00" }),
+    makeSched({ id: "eve", resolved_start_time: "18:00" }),
+  ];
+  const grouped = bucketSchedules(items, SETTINGS.buckets);
+  assert.deepEqual(
+    grouped.map((g) => [g.key, g.items.map((i) => i.id)]),
+    [
+      ["morning", ["morn"]],
+      ["afternoon", ["aft"]],
+      ["evening", ["eve"]],
+      ["night", ["early_am", "late"]],
+    ],
+  );
+});
+
+test("buildTimelineBars splits overnight paired schedules across days and excludes disabled", () => {
+  const overnight = makeSched({
+    id: "ov",
+    days: ["mon"],
+    time: "22:00",
+    resolved_start_time: "22:00",
+    has_off_time: true,
+    off_time: "01:30",
+    resolved_off_time: "01:30",
+    fade_type: "slow",
+    fade_duration: 15,
+  });
+  const disabled = makeSched({ id: "off_sched", enabled: false, days: ["mon"] });
+
+  const monBars = buildTimelineBars([overnight, disabled], "mon", "2026-12-07", []);
+  assert.equal(monBars.length, 1);
+  assert.ok(Math.abs(monBars[0].leftPct - (22 / 24) * 100) < 0.1);
+  assert.ok(Math.abs(monBars[0].widthPct - (2 / 24) * 100) < 0.1);
+
+  const tueBars = buildTimelineBars([overnight, disabled], "tue", "2026-12-07", []);
+  assert.equal(tueBars.length, 1);
+  assert.equal(tueBars[0].leftPct, 0);
+  assert.ok(Math.abs(tueBars[0].widthPct - (1.5 / 24) * 100) < 0.1);
+  assert.equal(tueBars[0].isOvernightTail, true);
+});
+
+test("buildTimelineBars matches One-Offs strictly by upcoming date (today..+6) and yesterday overnight tail", () => {
+  // 2026-12-07 is Monday
+  const wedOneOff = makeSched({
+    id: "o_wed",
+    is_one_off: true,
+    one_off_date: "2026-12-09", // Wed (+2d)
+    days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], // stale days MUST be ignored
+    resolved_start_time: "19:00",
+  });
+  const farOneOff = makeSched({
+    id: "o_far",
+    is_one_off: true,
+    one_off_date: "2026-12-17", // +10d out of range
+    days: ["thu"],
+    resolved_start_time: "19:00",
+  });
+  const yestOvernight = makeSched({
+    id: "o_yest",
+    is_one_off: true,
+    one_off_date: "2026-12-06", // Sun (yesterday)
+    resolved_start_time: "23:00",
+    has_off_time: true,
+    resolved_off_time: "01:00",
+  });
+
+  // Monday should NOT show wedOneOff despite stale days, SHOULD show yestOvernight tail
+  const monBars = buildTimelineBars([wedOneOff, farOneOff, yestOvernight], "mon", "2026-12-07", []);
+  assert.deepEqual(monBars.map((b) => b.schedule.id), ["o_yest"]);
+  assert.equal(monBars[0].isOvernightTail, true);
+
+  // Wednesday SHOULD show wedOneOff with short date label
+  const wedBars = buildTimelineBars([wedOneOff, farOneOff, yestOvernight], "wed", "2026-12-07", []);
+  assert.deepEqual(wedBars.map((b) => b.schedule.id), ["o_wed"]);
+  assert.ok(wedBars[0].oneOffLabel.includes("9"));
+
+  // Thursday SHOULD NOT show farOneOff (10 days away)
+  const thuBars = buildTimelineBars([wedOneOff, farOneOff, yestOvernight], "thu", "2026-12-07", []);
+  assert.equal(thuBars.length, 0);
+});
+
+test("buildTimelineBars flags conflicting bars and isDraftDirty detects edits", () => {
+  const s1 = makeSched({ id: "c1", days: ["mon"], resolved_start_time: "18:00" });
+  const conflict: ConflictItem = {
+    schedule_a_id: "c1",
+    schedule_a_name: "Test",
+    leg_a: "start",
+    schedule_b_id: "c2",
+    schedule_b_name: "Other",
+    leg_b: "start",
+    is_self_conflict: false,
+    shared_entities: ["light.lamp"],
+    days: ["mon"],
+    message: "Overlap",
+  };
+  const bars = buildTimelineBars([s1], "mon", "2026-12-07", [conflict]);
+  assert.equal(bars[0].hasConflict, true);
+
+  const clone = structuredClone(s1);
+  assert.equal(isDraftDirty(clone, s1), false);
+  clone.name = "Changed";
+  assert.equal(isDraftDirty(clone, s1), true);
+  assert.ok(describeSkipAction({ ...s1, next_run_leg: "off" }).includes("Auto-Off"));
+});
