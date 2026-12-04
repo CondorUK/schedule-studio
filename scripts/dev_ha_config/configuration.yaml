@@ -1,0 +1,9 @@
+default_config:
+
+# Built-in HA demo lights & switches for zero-risk local Schedule Studio dev & UI testing
+demo:
+
+logger:
+  default: warning
+  logs:
+    custom_components.schedule_studio: debug

@@ -1,0 +1,17 @@
+name: Feature Request
+description: Suggest a new feature or enhancement for Schedule Studio
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+      description: Describe the lighting or scheduling workflow you'd like to achieve.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How would you expect this to work in Schedule Studio?

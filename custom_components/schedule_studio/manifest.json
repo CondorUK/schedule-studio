@@ -1,0 +1,13 @@
+{
+  "domain": "schedule_studio",
+  "name": "Schedule Studio",
+  "after_dependencies": ["frontend", "http", "panel_custom", "sun"],
+  "codeowners": ["@CondorUK"],
+  "config_flow": true,
+  "dependencies": ["websocket_api"],
+  "documentation": "https://github.com/CondorUK/schedule-studio",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/CondorUK/schedule-studio/issues",
+  "requirements": [],
+  "version": "0.1.0"
+}

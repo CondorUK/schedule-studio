@@ -1,0 +1,12 @@
+services:
+  homeassistant:
+    container_name: schedule-studio-dev-ha
+    image: ghcr.io/home-assistant/home-assistant:stable
+    restart: unless-stopped
+    ports:
+      - "8124:8123"
+    environment:
+      - TZ=Europe/London
+    volumes:
+      - ./dev_ha_config:/config
+      - ../custom_components/schedule_studio:/config/custom_components/schedule_studio:ro

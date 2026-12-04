@@ -1,0 +1,32 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Set up Schedule Studio",
+        "description": "Configure your lighting & smart plug scheduler. You can change any of these options later.",
+        "data": {
+          "show_sidebar_panel": "Show Schedule Studio in the sidebar",
+          "expose_schedule_switches": "Create a switch entity for each active schedule",
+          "non_admin_role": "Non-admin household permissions"
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "Schedule Studio is already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Schedule Studio Options",
+        "description": "Adjust UI integration, entities, household permissions, or Shadow (Dry-Run) testing mode.",
+        "data": {
+          "show_sidebar_panel": "Show Schedule Studio in the sidebar",
+          "expose_schedule_switches": "Create a switch entity for each active schedule",
+          "non_admin_role": "Non-admin household permissions",
+          "shadow_mode": "Shadow / Dry-Run Mode (log matching runs without controlling devices)"
+        }
+      }
+    }
+  }
+}

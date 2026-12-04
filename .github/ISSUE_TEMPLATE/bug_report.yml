@@ -1,0 +1,32 @@
+name: Bug Report
+description: Report an issue with Schedule Studio
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: input
+    id: ha_version
+    attributes:
+      label: Home Assistant Version
+      placeholder: e.g. 2026.12.0
+    validations:
+      required: true
+  - type: input
+    id: ss_version
+    attributes:
+      label: Schedule Studio Version
+      placeholder: e.g. 1.0.0
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug, expected behaviour, and any bulb brands/models involved.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs / Diagnostics
+      description: Paste any Home Assistant log entries or redacted Schedule Studio diagnostics.
+      render: text
