@@ -707,6 +707,7 @@ export const studioStyles = css`
   .dp-chip {
     display: inline-flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 6px;
     padding: 6px 10px;
     border-radius: 10px;
@@ -718,6 +719,7 @@ export const studioStyles = css`
     cursor: pointer;
     max-width: 100%;
     text-align: left;
+    overflow-wrap: anywhere;
   }
   .dp-chip.selected {
     background: rgba(var(--ss-primary-rgb), 0.2);

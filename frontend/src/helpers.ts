@@ -33,13 +33,12 @@ const SHORT_MONTHS = [
 
 export function parseHhmm(value: string | null | undefined): number | null {
   if (!value) return null;
-  const parts = value.trim().split(":");
-  if (parts.length !== 2) return null;
-  const h = Number(parts[0]);
-  const m = Number(parts[1]);
-  if (!Number.isInteger(h) || !Number.isInteger(m) || h < 0 || h > 23 || m < 0 || m > 59) {
-    return null;
-  }
+  const trimmed = value.trim();
+  if (!/^\d{1,2}:\d{2}$/.test(trimmed)) return null;
+  const [hs, ms] = trimmed.split(":");
+  const h = Number(hs);
+  const m = Number(ms);
+  if (h < 0 || h > 23 || m < 0 || m > 59) return null;
   return h * 60 + m;
 }
 
@@ -354,12 +353,29 @@ export function isDraftDirty(draft: ScheduleItem, saved: ScheduleItem | null): b
   return false;
 }
 
+export function serializeScheduleForUpsert(draft: ScheduleItem): Record<string, unknown> {
+  const {
+    skip_date: _skipDate,
+    skip_mode: _skipMode,
+    resolved_start_time: _resolvedStart,
+    resolved_off_time: _resolvedOff,
+    clamp_warning: _clampWarning,
+    next_run: _nextRun,
+    next_run_leg: _nextRunLeg,
+    skip_active: _skipActive,
+    ...rest
+  } = draft;
+  return { ...rest, name: draft.name.trim() || "Untitled Schedule" };
+}
+
 export function describeSkipAction(schedule: ScheduleItem): string {
+  const startLabel = schedule.resolved_start_time ?? schedule.time;
+  const offLabel = schedule.resolved_off_time ?? schedule.off_time;
   if (schedule.next_run_leg === "off") {
-    return `This schedule is currently mid-cycle. Skipping will suppress only the upcoming Auto-Off (${schedule.resolved_off_time ?? schedule.off_time}).`;
+    return `This schedule is currently mid-cycle. Skipping will suppress only the upcoming Auto-Off${offLabel ? ` (${offLabel})` : ""}.`;
   }
-  if (schedule.has_off_time && schedule.action === "on") {
-    return `Skipping will suppress the next Start (${schedule.resolved_start_time ?? schedule.time}) and its paired Auto-Off (${schedule.resolved_off_time ?? schedule.off_time}).`;
+  if (schedule.has_off_time && schedule.action === "on" && offLabel) {
+    return `Skipping will suppress the next Start (${startLabel}) and its paired Auto-Off (${offLabel}).`;
   }
-  return `Skipping will suppress the next scheduled run at ${schedule.resolved_start_time ?? schedule.time}.`;
+  return `Skipping will suppress the next scheduled run at ${startLabel}.`;
 }

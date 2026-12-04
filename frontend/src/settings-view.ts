@@ -235,56 +235,79 @@ export function renderSettingsView(
       </div>
 
       <!-- Hidden Devices Opt-Out -->
-      <div class="ed-card">
-        <div class="ed-card-title">
-          <ha-icon icon="mdi:eye-off-outline"></ha-icon>
-          <span>Hidden Devices (${state.devices.hidden_devices.length})</span>
-        </div>
+      ${(() => {
+        const knownHiddenIds = new Set(state.devices.hidden_devices.map((d) => d.entity_id));
+        const orphanHiddenIds = state.settings.hidden_entities.filter(
+          (eid) => !knownHiddenIds.has(eid),
+        );
+        const totalHidden = state.devices.hidden_devices.length + orphanHiddenIds.length;
+        return html`
+          <div class="ed-card">
+            <div class="ed-card-title">
+              <ha-icon icon="mdi:eye-off-outline"></ha-icon>
+              <span>Hidden Devices (${totalHidden})</span>
+            </div>
 
-        ${!readonly && state.devices.devices.length > 0
-          ? html`
-              <div class="ed-field">
-                <label>Hide a device from the Device Picker</label>
-                <select
-                  class="ed-select"
-                  @change=${(e: Event) => {
-                    const sel = e.target as HTMLSelectElement;
-                    if (sel.value) {
-                      cb.onHideEntity(sel.value);
-                      sel.value = "";
-                    }
-                  }}
-                >
-                  <option value="">Select a device to hide…</option>
-                  ${state.devices.devices.map(
-                    (d) => html`<option value=${d.entity_id}>${d.name} (${d.entity_id})</option>`,
-                  )}
-                </select>
-              </div>
-            `
-          : nothing}
-
-        ${state.devices.hidden_devices.length === 0
-          ? html`<div class="sc-meta">No hidden devices.</div>`
-          : html`
-              <div class="dp-grid">
-                ${state.devices.hidden_devices.map(
-                  (d) => html`
-                    <button
-                      type="button"
-                      class="dp-chip"
-                      ?disabled=${readonly}
-                      @click=${() => cb.onUnhideEntity(d.entity_id)}
-                      title="Click to restore to Device Picker"
+            ${!readonly && state.devices.devices.length > 0
+              ? html`
+                  <div class="ed-field">
+                    <label>Hide a device from the Device Picker</label>
+                    <select
+                      class="ed-select"
+                      @change=${(e: Event) => {
+                        const sel = e.target as HTMLSelectElement;
+                        if (sel.value) {
+                          cb.onHideEntity(sel.value);
+                          sel.value = "";
+                        }
+                      }}
                     >
-                      <span>${d.name}</span>
-                      <span class="dp-chip-tag">Unhide</span>
-                    </button>
-                  `,
-                )}
-              </div>
-            `}
-      </div>
+                      <option value="">Select a device to hide…</option>
+                      ${state.devices.devices.map(
+                        (d) => html`<option value=${d.entity_id}>${d.name} (${d.entity_id})</option>`,
+                      )}
+                    </select>
+                  </div>
+                `
+              : nothing}
+
+            ${totalHidden === 0
+              ? html`<div class="sc-meta">No hidden devices.</div>`
+              : html`
+                  <div class="dp-grid">
+                    ${state.devices.hidden_devices.map(
+                      (d) => html`
+                        <button
+                          type="button"
+                          class="dp-chip"
+                          ?disabled=${readonly}
+                          @click=${() => cb.onUnhideEntity(d.entity_id)}
+                          title="Click to restore to Device Picker"
+                        >
+                          <span>${d.name}</span>
+                          <span class="dp-chip-tag">Unhide</span>
+                        </button>
+                      `,
+                    )}
+                    ${orphanHiddenIds.map(
+                      (eid) => html`
+                        <button
+                          type="button"
+                          class="dp-chip offline"
+                          ?disabled=${readonly}
+                          @click=${() => cb.onUnhideEntity(eid)}
+                          title="Click to remove from hidden list"
+                        >
+                          <span>${eid}</span>
+                          <span class="dp-chip-tag">Unhide</span>
+                        </button>
+                      `,
+                    )}
+                  </div>
+                `}
+          </div>
+        `;
+      })()}
 
       <!-- Fade-Out Brightness Rescue -->
       <div class="ed-card">

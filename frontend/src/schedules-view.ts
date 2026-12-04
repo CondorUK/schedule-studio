@@ -39,6 +39,7 @@ function formatDaysShort(sched: ScheduleItem): string {
   if (sched.days.length === 2 && sched.days.includes("sat") && sched.days.includes("sun")) {
     return "Weekends";
   }
+  if (sched.days.length === 0) return "No days";
   return sched.days.map((d) => d.charAt(0).toUpperCase() + d.slice(1)).join(" ");
 }
 
@@ -143,6 +144,7 @@ export function renderSchedulesView(
                             <button
                               class="sc-skip-btn ${sched.skip_active ? "active" : ""}"
                               title=${sched.skip_active ? "Clear skip" : "Skip next run"}
+                              aria-label=${`${sched.skip_active ? "Clear skip for" : "Skip next run of"} ${sched.name}`}
                               @click=${() =>
                                 sched.skip_active
                                   ? cb.onClearSkip(sched)
@@ -168,7 +170,11 @@ export function renderSchedulesView(
     ${state.deleted_schedules.length > 0
       ? html`
           <div class="sc-drawer">
-            <button class="sc-drawer-hdr" @click=${cb.onToggleDeletedDrawer}>
+            <button
+              class="sc-drawer-hdr"
+              aria-expanded=${ui.deletedOpen}
+              @click=${cb.onToggleDeletedDrawer}
+            >
               <span>Deleted Automations (${state.deleted_schedules.length})</span>
               <ha-icon icon=${ui.deletedOpen ? "mdi:chevron-up" : "mdi:chevron-down"}></ha-icon>
             </button>
@@ -228,7 +234,7 @@ export function renderSchedulesView(
       : nothing}
 
     <div class="sc-drawer">
-      <button class="sc-drawer-hdr" @click=${cb.onToggleLogDrawer}>
+      <button class="sc-drawer-hdr" aria-expanded=${ui.logOpen} @click=${cb.onToggleLogDrawer}>
         <span>Recent Run Log (${state.run_log.length})</span>
         <ha-icon icon=${ui.logOpen ? "mdi:chevron-up" : "mdi:chevron-down"}></ha-icon>
       </button>

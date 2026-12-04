@@ -5,6 +5,7 @@ import { renderEditorView } from "./editor-view.ts";
 import {
   createEmptyDraft,
   describeSkipAction,
+  serializeScheduleForUpsert,
   weekdayFromIso,
 } from "./helpers.ts";
 import { renderSchedulesView } from "./schedules-view.ts";
@@ -45,10 +46,23 @@ export class ScheduleStudioCard extends LitElement {
   @state() private _skipModal: ScheduleItem | null = null;
   @state() private _previewModal: { scheduleId: string; leg: "start" | "off" } | null = null;
   @state() private _importModal: Record<string, unknown> | null = null;
+  @state() private _purgeModal: { id?: string; name?: string; count: number } | null = null;
 
   private _unsub: (() => void) | null = null;
   private _subscribedConn: unknown = null;
   private _subscribing = false;
+  private _hasInitialTab = false;
+  private _lastDefaultTab: StudioTab | undefined;
+
+  private _handleKeyDown = (e: KeyboardEvent): void => {
+    if (e.key !== "Escape") return;
+    if (this._skipModal || this._previewModal || this._importModal || this._purgeModal) {
+      this._skipModal = null;
+      this._previewModal = null;
+      this._importModal = null;
+      this._purgeModal = null;
+    }
+  };
 
   static styles = studioStyles;
 
@@ -67,10 +81,21 @@ export class ScheduleStudioCard extends LitElement {
   }
 
   public setConfig(config: ScheduleStudioCardConfig): void {
+    const validTabs: readonly StudioTab[] = ["schedules", "timeline", "editor", "settings"];
     this.config = { ...config };
     this.compact = Boolean(config.compact);
-    if (config.default_tab && !(config.hide_settings && config.default_tab === "settings")) {
-      this._tab = config.default_tab;
+    const requested = config.default_tab && validTabs.includes(config.default_tab)
+      ? config.default_tab
+      : undefined;
+    if (requested && (!this._hasInitialTab || requested !== this._lastDefaultTab)) {
+      this._tab = config.hide_settings && requested === "settings" ? "schedules" : requested;
+      this._lastDefaultTab = requested;
+      this._hasInitialTab = true;
+    } else if (!this._hasInitialTab) {
+      this._hasInitialTab = true;
+    }
+    if (config.hide_settings && this._tab === "settings") {
+      this._tab = "schedules";
     }
   }
 
@@ -80,11 +105,13 @@ export class ScheduleStudioCard extends LitElement {
 
   public connectedCallback(): void {
     super.connectedCallback();
+    window.addEventListener("keydown", this._handleKeyDown);
     void this._ensureSubscribed();
   }
 
   public disconnectedCallback(): void {
     super.disconnectedCallback();
+    window.removeEventListener("keydown", this._handleKeyDown);
     this._teardownSub();
   }
 
@@ -108,7 +135,7 @@ export class ScheduleStudioCard extends LitElement {
     this._teardownSub();
     this._subscribing = true;
     try {
-      this._unsub = await conn.subscribeMessage<StudioState>(
+      const unsub = await conn.subscribeMessage<StudioState>(
         (payload) => {
           const isFirst = this._studio === null;
           this._studio = payload;
@@ -121,11 +148,21 @@ export class ScheduleStudioCard extends LitElement {
         },
         { type: "schedule_studio/subscribe" },
       );
+      if (!this.isConnected || this.hass?.connection !== conn) {
+        unsub();
+        return;
+      }
+      this._unsub = unsub;
       this._subscribedConn = conn;
     } catch (err) {
-      this._showToast("error", `Failed to connect to Schedule Studio: ${this._errText(err)}`);
+      if (this.isConnected) {
+        this._showToast("error", `Failed to connect to Schedule Studio: ${this._errText(err)}`);
+      }
     } finally {
       this._subscribing = false;
+      if (this.isConnected && this.hass?.connection && this._subscribedConn !== this.hass.connection) {
+        void this._ensureSubscribed();
+      }
     }
   }
 
@@ -166,8 +203,11 @@ export class ScheduleStudioCard extends LitElement {
   }
 
   private async _saveDraft(): Promise<void> {
-    if (!this._draft) return;
-    const payload = { ...this._draft, name: this._draft.name.trim() || "Untitled Schedule" };
+    const draft =
+      this._draft ??
+      (this._studio ? createEmptyDraft(this._studio.settings, this._studio.sun_times.date) : null);
+    if (!draft) return;
+    const payload = serializeScheduleForUpsert(draft);
     const res = await this._send<{ schedule: ScheduleItem }>({
       type: "schedule_studio/upsert_schedule",
       schedule: payload,
@@ -203,7 +243,7 @@ export class ScheduleStudioCard extends LitElement {
     a.href = url;
     a.download = `schedule-studio-backup-${this._studio?.sun_times.date ?? "export"}.json`;
     a.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   private _renderHeaderBanners(st: StudioState) {
@@ -311,7 +351,7 @@ export class ScheduleStudioCard extends LitElement {
       const target = this._skipModal;
       return html`
         <div class="ss-modal-backdrop" @click=${() => (this._skipModal = null)}>
-          <div class="ss-modal" @click=${(e: Event) => e.stopPropagation()}>
+          <div class="ss-modal" role="dialog" aria-modal="true" @click=${(e: Event) => e.stopPropagation()}>
             <h3>Skip Next Run?</h3>
             <p><strong>${target.name}</strong> — ${describeSkipAction(target)}</p>
             <div class="ss-modal-actions">
@@ -338,7 +378,7 @@ export class ScheduleStudioCard extends LitElement {
       const { scheduleId, leg } = this._previewModal;
       return html`
         <div class="ss-modal-backdrop" @click=${() => (this._previewModal = null)}>
-          <div class="ss-modal" @click=${(e: Event) => e.stopPropagation()}>
+          <div class="ss-modal" role="dialog" aria-modal="true" @click=${(e: Event) => e.stopPropagation()}>
             <h3>Preview While Shadow Mode Is Active?</h3>
             <p>
               Shadow Mode is currently on. Previewing will bypass Shadow Mode and control the
@@ -369,7 +409,7 @@ export class ScheduleStudioCard extends LitElement {
       const count = Array.isArray(backup.schedules) ? backup.schedules.length : 0;
       return html`
         <div class="ss-modal-backdrop" @click=${() => (this._importModal = null)}>
-          <div class="ss-modal" @click=${(e: Event) => e.stopPropagation()}>
+          <div class="ss-modal" role="dialog" aria-modal="true" @click=${(e: Event) => e.stopPropagation()}>
             <h3>Import Schedule Studio Backup?</h3>
             <p>
               This will replace current schedules and settings with the imported backup
@@ -389,12 +429,55 @@ export class ScheduleStudioCard extends LitElement {
                     backup,
                   });
                   if (res) {
-                    this._settingsDraft = null;
+                    this._settingsDraft = this._studio
+                      ? structuredClone(this._studio.settings)
+                      : null;
                     this._showToast("info", `Imported ${res.imported_count} schedules.`);
                   }
                 }}
               >
                 Replace &amp; Import
+              </button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    if (this._purgeModal) {
+      const { id, name, count } = this._purgeModal;
+      return html`
+        <div class="ss-modal-backdrop" @click=${() => (this._purgeModal = null)}>
+          <div class="ss-modal" role="dialog" aria-modal="true" @click=${(e: Event) => e.stopPropagation()}>
+            <h3>${id ? "Permanently Purge Schedule?" : "Permanently Purge All Deleted?"}</h3>
+            <p>
+              ${id
+                ? html`This will permanently delete <strong>${name || id}</strong>. This cannot be undone.`
+                : html`This will permanently delete all ${count} deleted schedule${count === 1 ? "" : "s"}. This cannot be undone.`}
+            </p>
+            <div class="ss-modal-actions">
+              <button type="button" class="ss-btn" @click=${() => (this._purgeModal = null)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                class="ss-btn danger"
+                @click=${async () => {
+                  this._purgeModal = null;
+                  const res = await this._send<{ purged: number }>(
+                    id
+                      ? { type: "schedule_studio/purge_deleted", schedule_id: id }
+                      : { type: "schedule_studio/purge_deleted" },
+                  );
+                  if (res) {
+                    this._showToast(
+                      "info",
+                      `Permanently purged ${res.purged} schedule${res.purged === 1 ? "" : "s"}.`,
+                    );
+                  }
+                }}
+              >
+                Purge Permanently
               </button>
             </div>
           </div>
@@ -462,96 +545,61 @@ export class ScheduleStudioCard extends LitElement {
         <div class="ss-body">
           ${!st
             ? html`<div class="ss-empty">Connecting to Schedule Studio…</div>`
-            : this._tab === "schedules"
-              ? renderSchedulesView(
+            : this._tab === "timeline"
+              ? renderTimelineView(
                   st,
-                  { deletedOpen: this._deletedOpen, logOpen: this._logOpen },
-                  {
-                    onNewSchedule: () => this._openNewSchedule(),
-                    onEditSchedule: (sched) => this._openEditSchedule(sched),
-                    onToggleEnabled: (sched) =>
-                      void this._send({
-                        type: "schedule_studio/set_enabled",
-                        schedule_id: sched.id,
-                        enabled: !sched.enabled,
-                      }),
-                    onRequestSkip: (sched) => {
-                      this._skipModal = sched;
-                    },
-                    onClearSkip: (sched) =>
-                      void this._send({
-                        type: "schedule_studio/clear_skip",
-                        schedule_id: sched.id,
-                      }),
-                    onToggleDeletedDrawer: () => {
-                      this._deletedOpen = !this._deletedOpen;
-                    },
-                    onToggleLogDrawer: () => {
-                      this._logOpen = !this._logOpen;
-                    },
-                    onRestoreDeleted: (id) =>
-                      void this._send({
-                        type: "schedule_studio/restore_schedule",
-                        schedule_id: id,
-                      }),
-                    onPurgeDeleted: (id) =>
-                      void this._send(
-                        id
-                          ? { type: "schedule_studio/purge_deleted", schedule_id: id }
-                          : { type: "schedule_studio/purge_deleted" },
-                      ),
+                  this._selectedDay,
+                  (day) => {
+                    this._selectedDay = day;
                   },
+                  (sched) => this._openEditSchedule(sched),
                 )
-              : this._tab === "timeline"
-                ? renderTimelineView(
-                    st,
-                    this._selectedDay,
-                    (day) => {
-                      this._selectedDay = day;
+              : this._tab === "editor" && activeDraft
+                ? renderEditorView(st, activeDraft, savedForDraft, this._deviceSearch, {
+                    onPatchDraft: (patch) => {
+                      this._draft = { ...activeDraft, ...patch };
                     },
-                    (sched) => this._openEditSchedule(sched),
-                  )
-                : this._tab === "editor" && activeDraft
-                  ? renderEditorView(st, activeDraft, savedForDraft, this._deviceSearch, {
-                      onPatchDraft: (patch) => {
-                        this._draft = { ...activeDraft, ...patch };
-                      },
-                      onDeviceSearch: (q) => {
-                        this._deviceSearch = q;
-                      },
-                      onSave: () => void this._saveDraft(),
-                      onCancel: () => {
+                    onDeviceSearch: (q) => {
+                      this._deviceSearch = q;
+                    },
+                    onSave: () => void this._saveDraft(),
+                    onCancel: () => {
+                      this._draft = null;
+                      this._editingSavedId = null;
+                      this._tab = "schedules";
+                    },
+                    onDuplicate: async (id) => {
+                      const res = await this._send<{ schedule: ScheduleItem }>({
+                        type: "schedule_studio/duplicate_schedule",
+                        schedule_id: id,
+                      });
+                      if (res) {
+                        this._openEditSchedule(res.schedule);
+                        this._showToast("info", `Duplicated "${res.schedule.name}".`);
+                      }
+                    },
+                    onPreview: (id, leg) => {
+                      if (st.options.shadow_mode) {
+                        this._previewModal = { scheduleId: id, leg };
+                      } else {
+                        void this._executePreview(id, leg);
+                      }
+                    },
+                    onDelete: async (id) => {
+                      const res = await this._send({
+                        type: "schedule_studio/soft_delete_schedule",
+                        schedule_id: id,
+                      });
+                      if (res) {
                         this._draft = null;
                         this._editingSavedId = null;
                         this._tab = "schedules";
-                      },
-                      onDuplicate: async (id) => {
-                        const res = await this._send<{ schedule: ScheduleItem }>({
-                          type: "schedule_studio/duplicate_schedule",
-                          schedule_id: id,
-                        });
-                        if (res) this._openEditSchedule(res.schedule);
-                      },
-                      onPreview: (id, leg) => {
-                        if (st.options.shadow_mode) {
-                          this._previewModal = { scheduleId: id, leg };
-                        } else {
-                          void this._executePreview(id, leg);
-                        }
-                      },
-                      onDelete: async (id) => {
-                        const res = await this._send({
-                          type: "schedule_studio/soft_delete_schedule",
-                          schedule_id: id,
-                        });
-                        if (res) {
-                          this._draft = null;
-                          this._editingSavedId = null;
-                          this._tab = "schedules";
-                        }
-                      },
-                    })
-                  : renderSettingsView(
+                        this._showToast("info", "Moved schedule to Deleted Automations.");
+                      }
+                    },
+                  })
+                : this._tab === "settings" && !hideSettings
+                  ? renderSettingsView(
                       st,
                       this._settingsDraft ?? structuredClone(st.settings),
                       {
@@ -574,30 +622,43 @@ export class ScheduleStudioCard extends LitElement {
                           };
                         },
                         onSaveSettings: async () => {
-                          if (!this._settingsDraft) return;
-                          const res = await this._send({
+                          const draft = this._settingsDraft ?? structuredClone(st.settings);
+                          const res = await this._send<{ settings: StudioSettings }>({
                             type: "schedule_studio/update_settings",
-                            settings: this._settingsDraft,
+                            settings: draft,
                           });
-                          if (res) this._showToast("info", "Settings saved.");
+                          if (res) {
+                            this._settingsDraft = structuredClone(res.settings);
+                            this._showToast("info", "Settings saved.");
+                          }
                         },
                         onHideEntity: async (eid) => {
                           const hidden = Array.from(
                             new Set([...st.settings.hidden_entities, eid]),
                           );
-                          await this._send({
+                          const res = await this._send<{ settings: StudioSettings }>({
                             type: "schedule_studio/update_settings",
                             settings: { hidden_entities: hidden },
                           });
-                          this._settingsDraft = null;
+                          if (res && this._settingsDraft) {
+                            this._settingsDraft = {
+                              ...this._settingsDraft,
+                              hidden_entities: [...res.settings.hidden_entities],
+                            };
+                          }
                         },
                         onUnhideEntity: async (eid) => {
                           const hidden = st.settings.hidden_entities.filter((x) => x !== eid);
-                          await this._send({
+                          const res = await this._send<{ settings: StudioSettings }>({
                             type: "schedule_studio/update_settings",
                             settings: { hidden_entities: hidden },
                           });
-                          this._settingsDraft = null;
+                          if (res && this._settingsDraft) {
+                            this._settingsDraft = {
+                              ...this._settingsDraft,
+                              hidden_entities: [...res.settings.hidden_entities],
+                            };
+                          }
                         },
                         onClearRescue: (eid) =>
                           void this._send(
@@ -610,6 +671,49 @@ export class ScheduleStudioCard extends LitElement {
                           this._importModal = backup;
                         },
                         onError: (msg) => this._showToast("error", msg),
+                      },
+                    )
+                  : renderSchedulesView(
+                      st,
+                      { deletedOpen: this._deletedOpen, logOpen: this._logOpen },
+                      {
+                        onNewSchedule: () => this._openNewSchedule(),
+                        onEditSchedule: (sched) => this._openEditSchedule(sched),
+                        onToggleEnabled: (sched) =>
+                          void this._send({
+                            type: "schedule_studio/set_enabled",
+                            schedule_id: sched.id,
+                            enabled: !sched.enabled,
+                          }),
+                        onRequestSkip: (sched) => {
+                          this._skipModal = sched;
+                        },
+                        onClearSkip: (sched) =>
+                          void this._send({
+                            type: "schedule_studio/clear_skip",
+                            schedule_id: sched.id,
+                          }),
+                        onToggleDeletedDrawer: () => {
+                          this._deletedOpen = !this._deletedOpen;
+                        },
+                        onToggleLogDrawer: () => {
+                          this._logOpen = !this._logOpen;
+                        },
+                        onRestoreDeleted: (id) =>
+                          void this._send({
+                            type: "schedule_studio/restore_schedule",
+                            schedule_id: id,
+                          }),
+                        onPurgeDeleted: (id) => {
+                          const found = id
+                            ? st.deleted_schedules.find((d) => d.id === id)
+                            : undefined;
+                          this._purgeModal = {
+                            id,
+                            name: found?.name,
+                            count: st.deleted_schedules.length,
+                          };
+                        },
                       },
                     )}
         </div>

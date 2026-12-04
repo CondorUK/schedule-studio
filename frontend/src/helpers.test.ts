@@ -7,6 +7,8 @@ import {
   describeSkipAction,
   isDraftDirty,
   kelvinToRgb,
+  parseHhmm,
+  serializeScheduleForUpsert,
 } from "./helpers.ts";
 import type { ConflictItem, ScheduleItem, StudioSettings } from "./types.ts";
 
@@ -151,5 +153,28 @@ test("buildTimelineBars flags conflicting bars and isDraftDirty detects edits", 
   assert.equal(isDraftDirty(clone, s1), false);
   clone.name = "Changed";
   assert.equal(isDraftDirty(clone, s1), true);
-  assert.ok(describeSkipAction({ ...s1, next_run_leg: "off" }).includes("Auto-Off"));
+  assert.ok(describeSkipAction({ ...s1, next_run_leg: "off", off_time: "22:30" }).includes("Auto-Off"));
+  assert.ok(!describeSkipAction({ ...s1, has_off_time: true, off_time: "", resolved_off_time: null }).includes("()"));
+});
+
+test("parseHhmm rejects malformed strings and serializeScheduleForUpsert strips skip/meta fields", () => {
+  assert.equal(parseHhmm(":"), null);
+  assert.equal(parseHhmm("18:"), null);
+  assert.equal(parseHhmm("25:00"), null);
+  assert.equal(parseHhmm("07:30"), 450);
+
+  const s = makeSched({
+    name: "  ",
+    skip_date: "2026-12-08",
+    skip_mode: "both",
+    skip_active: true,
+    next_run: "2026-12-09T18:00:00Z",
+    next_run_leg: "start",
+  });
+  const payload = serializeScheduleForUpsert(s);
+  assert.equal(payload.name, "Untitled Schedule");
+  assert.equal("skip_date" in payload, false);
+  assert.equal("skip_mode" in payload, false);
+  assert.equal("resolved_start_time" in payload, false);
+  assert.equal("next_run" in payload, false);
 });

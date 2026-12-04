@@ -112,8 +112,20 @@ function renderTriggerControls(
                   type="checkbox"
                   .checked=${opts.hasEarliest}
                   ?disabled=${opts.readonly}
-                  @change=${(e: Event) =>
-                    setField("has_earliest", "off_has_earliest", (e.target as HTMLInputElement).checked)}
+                  @change=${(e: Event) => {
+                    const checked = (e.target as HTMLInputElement).checked;
+                    if (opts.prefix === "start") {
+                      onPatch({
+                        has_earliest: checked,
+                        ...(checked ? { earliest_time: opts.earliestTime || "16:00" } : {}),
+                      });
+                    } else {
+                      onPatch({
+                        off_has_earliest: checked,
+                        ...(checked ? { off_earliest_time: opts.earliestTime || "16:00" } : {}),
+                      });
+                    }
+                  }}
                 />
               </label>
               ${opts.hasEarliest
@@ -124,7 +136,11 @@ function renderTriggerControls(
                       .value=${opts.earliestTime || "16:00"}
                       ?disabled=${opts.readonly}
                       @change=${(e: Event) =>
-                        setField("earliest_time", "off_earliest_time", (e.target as HTMLInputElement).value)}
+                        setField(
+                          "earliest_time",
+                          "off_earliest_time",
+                          (e.target as HTMLInputElement).value || "16:00",
+                        )}
                     />
                   `
                 : nothing}
@@ -137,8 +153,20 @@ function renderTriggerControls(
                   type="checkbox"
                   .checked=${opts.hasLatest}
                   ?disabled=${opts.readonly}
-                  @change=${(e: Event) =>
-                    setField("has_latest", "off_has_latest", (e.target as HTMLInputElement).checked)}
+                  @change=${(e: Event) => {
+                    const checked = (e.target as HTMLInputElement).checked;
+                    if (opts.prefix === "start") {
+                      onPatch({
+                        has_latest: checked,
+                        ...(checked ? { latest_time: opts.latestTime || "20:30" } : {}),
+                      });
+                    } else {
+                      onPatch({
+                        off_has_latest: checked,
+                        ...(checked ? { off_latest_time: opts.latestTime || "20:30" } : {}),
+                      });
+                    }
+                  }}
                 />
               </label>
               ${opts.hasLatest
@@ -149,7 +177,11 @@ function renderTriggerControls(
                       .value=${opts.latestTime || "20:30"}
                       ?disabled=${opts.readonly}
                       @change=${(e: Event) =>
-                        setField("latest_time", "off_latest_time", (e.target as HTMLInputElement).value)}
+                        setField(
+                          "latest_time",
+                          "off_latest_time",
+                          (e.target as HTMLInputElement).value || "20:30",
+                        )}
                     />
                   `
                 : nothing}
@@ -182,9 +214,9 @@ export function renderEditorView(
   const isExisting = Boolean(saved && draft.id);
 
   const toggleDay = (day: WeekdayKey) => {
-    const next = draft.days.includes(day)
-      ? draft.days.filter((d) => d !== day)
-      : [...draft.days, day];
+    const next = WEEKDAYS.map((w) => w.key).filter((k) =>
+      k === day ? !draft.days.includes(day) : draft.days.includes(k),
+    );
     cb.onPatchDraft({ days: next });
   };
 
@@ -348,7 +380,9 @@ export function renderEditorView(
                     .value=${draft.one_off_date || state.sun_times.date}
                     ?disabled=${readonly}
                     @change=${(e: Event) =>
-                      cb.onPatchDraft({ one_off_date: (e.target as HTMLInputElement).value })}
+                      cb.onPatchDraft({
+                        one_off_date: (e.target as HTMLInputElement).value || state.sun_times.date,
+                      })}
                   />
                 </div>
               `
