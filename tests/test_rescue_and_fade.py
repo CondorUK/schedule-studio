@@ -583,3 +583,117 @@ async def test_rescue_restores_hs_color_when_no_color_temp(hass: HomeAssistant) 
         ]
     finally:
         rescue.async_stop()
+
+
+async def test_color_only_kelvin_no_transition_flag_and_lossless_color_mode_rescue(
+    hass: HomeAssistant,
+) -> None:
+    calls = _register_mock_services(hass)
+
+    async def _instant_sleep(_sec: float) -> None:
+        await asyncio.sleep(0)
+
+    store = ScheduleStore(hass)
+    await store.async_load()
+    rescue = FadeRescueManager(hass, store)
+    rescue.async_start()
+    engine = FadeEngine(hass, rescue, ignition_timeout=0.1, sleep_fn=_instant_sleep)
+
+    try:
+        # 1. RGBWW light (no color_temp mode) + no TRANSITION feature (supported_features=0)
+        hass.states.async_set(
+            "light.rgbww_strip",
+            STATE_OFF,
+            {
+                "supported_color_modes": ["rgbww"],
+                "supported_features": 0,
+                "min_color_temp_kelvin": 2000,
+                "max_color_temp_kelvin": 6500,
+            },
+        )
+        await engine.async_execute_instant(
+            entities=["light.rgbww_strip"],
+            action="on",
+            brightness=70,
+            color_temp=2500,
+            default_transition=2,
+        )
+        assert calls == [
+            (
+                "light",
+                "turn_on",
+                {
+                    "entity_id": "light.rgbww_strip",
+                    "brightness_pct": 70,
+                    "color_temp_kelvin": 2500,
+                },
+            )
+        ]
+        # transition MUST be omitted because supported_features=0
+        assert "transition" not in calls[0][2]
+
+        # 2. Lossless color_mode rescue: RGBW in rgbw mode + RGB+W in white mode + Hue in xy mode
+        calls.clear()
+        hass.states.async_set(
+            "light.shelly_rgbw",
+            STATE_ON,
+            {
+                "supported_color_modes": ["rgbw"],
+                "supported_features": 32,
+                "color_mode": "rgbw",
+                "brightness": 204,
+                "rgbw_color": [0, 0, 0, 255],
+            },
+        )
+        hass.states.async_set(
+            "light.white_bulb",
+            STATE_ON,
+            {
+                "supported_color_modes": ["hs", "white"],
+                "supported_features": 0,
+                "color_mode": "white",
+                "brightness": 153,
+            },
+        )
+        task = await engine.async_start_fade(
+            entities=["light.shelly_rgbw", "light.white_bulb"],
+            direction="off",
+            duration_minutes=1,
+            settings={"fade_step_seconds": 30},
+        )
+        assert task is not None
+        await task
+        await hass.async_block_till_done()
+
+        assert store.rescue_lamps["light.shelly_rgbw"]["rgbw_color"] == [0, 0, 0, 255]
+        assert store.rescue_lamps["light.white_bulb"]["white"] is True
+
+        # Trigger off -> on after 6s dwell for both rescued lamps
+        calls.clear()
+        now = dt_util.utcnow()
+        for eid in ("light.shelly_rgbw", "light.white_bulb"):
+            hass.bus.async_fire(
+                EVENT_STATE_CHANGED,
+                {
+                    "entity_id": eid,
+                    "old_state": State(eid, STATE_OFF, last_changed=now - timedelta(seconds=6)),
+                    "new_state": State(eid, STATE_ON, last_changed=now),
+                },
+            )
+        await hass.async_block_till_done()
+
+        by_eid = {c[2]["entity_id"]: c[2] for c in calls}
+        assert by_eid["light.shelly_rgbw"] == {
+            "entity_id": "light.shelly_rgbw",
+            "transition": 1,
+            "brightness_pct": 80,
+            "rgbw_color": [0, 0, 0, 255],
+        }
+        assert by_eid["light.white_bulb"] == {
+            "entity_id": "light.white_bulb",
+            "brightness_pct": 60,
+            "white": True,
+        }
+        assert "transition" not in by_eid["light.white_bulb"]
+    finally:
+        rescue.async_stop()

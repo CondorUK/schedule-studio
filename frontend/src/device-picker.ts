@@ -10,6 +10,7 @@ export interface DevicePickerCallbacks {
 function capTag(dev: DeviceItem): string {
   if (dev.domain === "switch") return "Plug";
   if (dev.supports_color_temp) return "CT";
+  if (dev.supports_color) return "Color";
   if (dev.is_dimmable) return "Dim";
   return "On/Off";
 }
@@ -32,13 +33,16 @@ function renderDeviceChip(
 ): TemplateResult {
   const offline = !dev.available;
   const icon = dev.domain === "switch" ? "mdi:power-socket-uk" : "mdi:lightbulb-outline";
+  const title = dev.has_kelvin_bounds
+    ? `${dev.entity_id} · ${dev.min_color_temp_kelvin}–${dev.max_color_temp_kelvin} K`
+    : dev.entity_id;
   return html`
     <button
       type="button"
       class="dp-chip ${selected ? "selected" : ""} ${offline ? "offline" : ""}"
       ?disabled=${readonly}
       @click=${() => onToggle(dev.entity_id)}
-      title=${dev.entity_id}
+      title=${title}
     >
       <ha-icon icon=${icon} style="--mdc-icon-size:16px;"></ha-icon>
       <span>${dev.name}</span>

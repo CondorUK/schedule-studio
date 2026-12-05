@@ -1,5 +1,6 @@
 import { html, nothing, type TemplateResult } from "lit";
-import type { StudioSettings, StudioState } from "./types.ts";
+import { resolveEffectiveKelvinRange } from "./helpers.ts";
+import type { RescueLampSnapshot, StudioSettings, StudioState } from "./types.ts";
 
 export interface SettingsCallbacks {
   onPatchSettings: (patch: Partial<StudioSettings>) => void;
@@ -27,6 +28,15 @@ const PRESET_FIELDS: readonly { key: keyof StudioSettings["presets"]; label: str
   { key: "neutral", label: "Neutral" },
   { key: "daylight", label: "Daylight" },
 ];
+
+function describeRescueColor(snap: RescueLampSnapshot): string {
+  if (snap.color_temp_kelvin) return ` · ${snap.color_temp_kelvin} K`;
+  if (snap.white) return " · White";
+  if (snap.rgbww_color || snap.rgbw_color || snap.rgb_color || snap.xy_color || snap.hs_color) {
+    return " · Color";
+  }
+  return "";
+}
 
 export function renderSettingsView(
   state: StudioState,
@@ -92,34 +102,132 @@ export function renderSettingsView(
         </div>
       </div>
 
-      <!-- 4 Rainbow Kelvin Preset Sliders -->
-      <div class="ed-card">
-        <div class="ed-card-title">
-          <ha-icon icon="mdi:palette-outline"></ha-icon>
-          <span>Colour Temperature Presets</span>
-        </div>
-        ${PRESET_FIELDS.map(
-          (p) => html`
-            <div class="ed-field">
-              <div class="ed-inline">
-                <label>${p.label}</label>
-                <strong>${draft.presets[p.key]} K</strong>
-              </div>
-              <input
-                class="ss-kelvin-slider"
-                type="range"
-                min="2000"
-                max="6500"
-                step="50"
-                .value=${String(draft.presets[p.key])}
-                ?disabled=${readonly}
-                @input=${(e: Event) =>
-                  cb.onPatchPreset(p.key, Number((e.target as HTMLInputElement).value))}
-              />
+      <!-- 4 Rainbow Kelvin Preset Sliders & Dynamic Range -->
+      ${(() => {
+        const krInfo = state.devices.kelvin_range;
+        const kr = resolveEffectiveKelvinRange(draft, krInfo);
+        const overrideOn = Boolean(draft.kelvin_range_override);
+        const fullMin = krInfo?.full_min ?? 2000;
+        const fullMax = krInfo?.full_max ?? 6500;
+        const workableMin = krInfo?.workable_min ?? 2000;
+        const workableMax = krInfo?.workable_max ?? 6500;
+        const hasWiderSpan = fullMin < workableMin || fullMax > workableMax;
+
+        return html`
+          <div class="ed-card">
+            <div class="ed-card-title">
+              <ha-icon icon="mdi:palette-outline"></ha-icon>
+              <span>Colour Temperature Range &amp; Presets</span>
             </div>
-          `,
-        )}
-      </div>
+
+            <div class="sc-meta">
+              ${krInfo?.detected
+                ? krInfo.has_disjoint_ranges
+                  ? html`Detected across ${krInfo.light_count} light${krInfo.light_count === 1 ? "" : "s"}:
+                      installed lights have non-overlapping Kelvin bounds, so the full
+                      <strong>${fullMin}–${fullMax} K</strong> span is shown and each bulb clamps
+                      safely to its own limits.`
+                  : html`Detected across ${krInfo.light_count} light${krInfo.light_count === 1 ? "" : "s"}:
+                      workable range <strong>${workableMin}–${workableMax} K</strong> (supported
+                      natively by all)${hasWiderSpan
+                        ? html` · full hardware span <strong>${fullMin}–${fullMax} K</strong>`
+                        : nothing}.`
+                : html`No tunable-white lights detected yet — using default
+                    <strong>2000–6500 K</strong>.`}
+            </div>
+
+            <label class="ed-inline" style="cursor:pointer;">
+              <span class="ed-row-label">Override Kelvin range</span>
+              <input
+                type="checkbox"
+                .checked=${overrideOn}
+                ?disabled=${readonly}
+                @change=${(e: Event) => {
+                  const checked = (e.target as HTMLInputElement).checked;
+                  cb.onPatchSettings({
+                    kelvin_range_override: checked,
+                    ...(checked
+                      ? {
+                          kelvin_min: draft.kelvin_min ?? fullMin,
+                          kelvin_max: draft.kelvin_max ?? fullMax,
+                        }
+                      : {}),
+                  });
+                }}
+              />
+            </label>
+
+            ${overrideOn
+              ? html`
+                  <div class="ed-two-col">
+                    <div class="ed-field">
+                      <label>Min Kelvin (K)</label>
+                      <input
+                        class="ed-input"
+                        type="number"
+                        min="1000"
+                        max="9900"
+                        step="1"
+                        .value=${String(draft.kelvin_min ?? fullMin)}
+                        ?disabled=${readonly}
+                        @change=${(e: Event) =>
+                          cb.onPatchSettings({
+                            kelvin_min: Number((e.target as HTMLInputElement).value),
+                          })}
+                      />
+                    </div>
+                    <div class="ed-field">
+                      <label>Max Kelvin (K)</label>
+                      <input
+                        class="ed-input"
+                        type="number"
+                        min="1100"
+                        max="10000"
+                        step="1"
+                        .value=${String(draft.kelvin_max ?? fullMax)}
+                        ?disabled=${readonly}
+                        @change=${(e: Event) =>
+                          cb.onPatchSettings({
+                            kelvin_max: Number((e.target as HTMLInputElement).value),
+                          })}
+                      />
+                    </div>
+                  </div>
+                  <div class="sc-meta">
+                    Overriding unlocks wider ranges (e.g. LIFX 1500–9000 K). Any bulb on a schedule
+                    with a narrower native range is automatically clamped to its closest supported
+                    Kelvin at runtime.
+                  </div>
+                `
+              : nothing}
+
+            ${PRESET_FIELDS.map((p) => {
+              const val = draft.presets[p.key];
+              const sMin = Math.min(kr.min, val);
+              const sMax = Math.max(kr.max, val);
+              return html`
+                <div class="ed-field">
+                  <div class="ed-inline">
+                    <label>${p.label}</label>
+                    <strong>${val} K</strong>
+                  </div>
+                  <input
+                    class="ss-kelvin-slider"
+                    type="range"
+                    min=${String(sMin)}
+                    max=${String(sMax)}
+                    step="50"
+                    .value=${String(val)}
+                    ?disabled=${readonly}
+                    @input=${(e: Event) =>
+                      cb.onPatchPreset(p.key, Number((e.target as HTMLInputElement).value))}
+                  />
+                </div>
+              `;
+            })}
+          </div>
+        `;
+      })()}
 
       <!-- Lighting, Fade & Discovery Defaults -->
       <div class="ed-card">
@@ -332,7 +440,7 @@ export function renderSettingsView(
                   <div>
                     <strong>${eid}</strong>
                     <span class="sc-meta">
-                      · ${snap.brightness_pct}%${snap.color_temp_kelvin ? ` · ${snap.color_temp_kelvin} K` : ""}
+                      · ${snap.brightness_pct}%${describeRescueColor(snap)}
                     </span>
                   </div>
                   ${!readonly

@@ -1,5 +1,7 @@
 import type {
   ConflictItem,
+  DeviceItem,
+  KelvinRangeInfo,
   ScheduleItem,
   StudioSettings,
   WeekdayKey,
@@ -50,13 +52,63 @@ export function formatHhmm(minutes: number): string {
 }
 
 export function kelvinToRgb(kelvin: number): string {
-  const k = Math.max(2000, Math.min(6500, kelvin));
-  const t = (k - 2000) / 4500;
-  // Smooth perceptual ramp: 2000K warm amber -> 4000K warm white -> 6500K crisp daylight blue-white
-  const r = Math.round(255 - Math.max(0, t - 0.55) * 90);
-  const g = Math.round(140 + Math.min(1, t * 1.4) * 98);
-  const b = Math.round(55 + Math.pow(t, 1.35) * 200);
-  return `${r}, ${g}, ${b}`;
+  const k = Math.max(1500, Math.min(9000, kelvin));
+  if (k <= 6500) {
+    const t = (k - 1500) / 5000;
+    // 1500K deep amber -> 4000K warm white -> 6500K crisp daylight white
+    const r = Math.round(255 - Math.max(0, t - 0.65) * 40);
+    const g = Math.round(120 + Math.min(1, t * 1.35) * 125);
+    const b = Math.round(35 + Math.pow(t, 1.35) * 220);
+    return `${r}, ${g}, ${b}`;
+  }
+  // 6500K -> 9000K cool sky-blue tint
+  const u = (k - 6500) / 2500;
+  const r = Math.round(241 - u * 70);
+  const g = Math.round(245 - u * 35);
+  return `${r}, ${g}, 255`;
+}
+
+export function resolveEffectiveKelvinRange(
+  settings: StudioSettings,
+  detected?: KelvinRangeInfo,
+): { min: number; max: number; isOverride: boolean } {
+  if (
+    settings.kelvin_range_override &&
+    typeof settings.kelvin_min === "number" &&
+    typeof settings.kelvin_max === "number" &&
+    settings.kelvin_min < settings.kelvin_max
+  ) {
+    return {
+      min: Math.max(1000, Math.min(9900, Math.round(settings.kelvin_min))),
+      max: Math.max(1100, Math.min(10000, Math.round(settings.kelvin_max))),
+      isOverride: true,
+    };
+  }
+  if (detected && detected.workable_min < detected.workable_max) {
+    return {
+      min: detected.workable_min,
+      max: detected.workable_max,
+      isOverride: false,
+    };
+  }
+  return { min: 2000, max: 6500, isOverride: false };
+}
+
+export function findClampedDevices(
+  kelvin: number,
+  entityIds: readonly string[],
+  devices: readonly DeviceItem[],
+): DeviceItem[] {
+  const byId = new Map(devices.map((d) => [d.entity_id, d]));
+  const clamped: DeviceItem[] = [];
+  for (const eid of entityIds) {
+    const dev = byId.get(eid);
+    if (!dev || !(dev.has_kelvin_bounds ?? dev.supports_color_temp)) continue;
+    if (kelvin < dev.min_color_temp_kelvin || kelvin > dev.max_color_temp_kelvin) {
+      clamped.push(dev);
+    }
+  }
+  return clamped;
 }
 
 export interface ScheduleBucket {

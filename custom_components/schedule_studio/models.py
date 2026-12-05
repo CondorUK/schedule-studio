@@ -14,12 +14,16 @@ from .const import (
     DEFAULT_BRIGHTNESS,
     DEFAULT_COLOR_TEMP,
     DEFAULT_FADE_DURATION,
+    DEFAULT_MAX_KELVIN,
+    DEFAULT_MIN_KELVIN,
     FADE_FAST,
     FADE_SLOW,
     MAX_FADE_DURATION,
+    MAX_KELVIN_BOUND,
     MAX_RUN_LOG_ENTRIES,
     MAX_SUN_OFFSET,
     MIN_FADE_DURATION,
+    MIN_KELVIN_BOUND,
     MIN_SUN_OFFSET,
     SKIP_MODE_NONE,
     TRIGGER_TIME,
@@ -140,6 +144,9 @@ def default_settings() -> dict[str, Any]:
         "fade_step_seconds": 6,
         "fade_override_tolerance_pct": 15,
         "rescue_off_dwell_seconds": 5,
+        "kelvin_range_override": False,
+        "kelvin_min": None,
+        "kelvin_max": None,
     }
 
 
@@ -158,7 +165,9 @@ def normalize_settings(raw: Mapping[str, Any] | None) -> dict[str, Any]:
     if isinstance(raw_presets, Mapping):
         for key, default_val in DEFAULT_PRESETS.items():
             if key in raw_presets:
-                result["presets"][key] = _clamp_int(raw_presets[key], 1500, 9000, default_val)
+                result["presets"][key] = _clamp_int(
+                    raw_presets[key], MIN_KELVIN_BOUND, MAX_KELVIN_BOUND, default_val
+                )
 
     result["default_transition"] = _clamp_int(raw.get("default_transition"), 0, 60, 1)
     result["enable_sun_triggers"] = bool(raw.get("enable_sun_triggers", True))
@@ -170,6 +179,19 @@ def normalize_settings(raw: Mapping[str, Any] | None) -> dict[str, Any]:
         raw.get("fade_override_tolerance_pct"), 1, 100, 15
     )
     result["rescue_off_dwell_seconds"] = _clamp_int(raw.get("rescue_off_dwell_seconds"), 0, 60, 5)
+    override = bool(raw.get("kelvin_range_override", False))
+    result["kelvin_range_override"] = override
+    raw_kmin = raw.get("kelvin_min")
+    raw_kmax = raw.get("kelvin_max")
+    if override or (raw_kmin is not None and raw_kmax is not None):
+        kmin = _clamp_int(raw_kmin, MIN_KELVIN_BOUND, MAX_KELVIN_BOUND - 100, DEFAULT_MIN_KELVIN)
+        kmax = _clamp_int(raw_kmax, MIN_KELVIN_BOUND + 100, MAX_KELVIN_BOUND, DEFAULT_MAX_KELVIN)
+        if kmin > kmax:
+            kmin, kmax = kmax, kmin
+        if kmin == kmax:
+            kmax = min(MAX_KELVIN_BOUND, kmin + 100)
+        result["kelvin_min"] = kmin
+        result["kelvin_max"] = kmax
 
     for key in RESERVED_SETTINGS_KEYS:
         if key in raw:
@@ -244,7 +266,9 @@ def normalize_schedule(raw: Mapping[str, Any]) -> dict[str, Any]:
         "fade_duration": fade_duration,
         "brightness": _clamp_int(raw.get("brightness"), 1, 100, DEFAULT_BRIGHTNESS),
         "color_preset": str(raw.get("color_preset") or "warm").strip().lower(),
-        "color_temp": _clamp_int(raw.get("color_temp"), 1500, 9000, DEFAULT_COLOR_TEMP),
+        "color_temp": _clamp_int(
+            raw.get("color_temp"), MIN_KELVIN_BOUND, MAX_KELVIN_BOUND, DEFAULT_COLOR_TEMP
+        ),
         "include_already_on": bool(raw.get("include_already_on", True)),
         "entities": _dedupe_str_list(raw.get("entities", [])),
     }

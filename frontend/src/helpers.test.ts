@@ -5,12 +5,14 @@ import {
   buildTimelineBars,
   createEmptyDraft,
   describeSkipAction,
+  findClampedDevices,
   isDraftDirty,
   kelvinToRgb,
   parseHhmm,
+  resolveEffectiveKelvinRange,
   serializeScheduleForUpsert,
 } from "./helpers.ts";
-import type { ConflictItem, ScheduleItem, StudioSettings } from "./types.ts";
+import type { ConflictItem, DeviceItem, ScheduleItem, StudioSettings } from "./types.ts";
 
 const SETTINGS: StudioSettings = {
   buckets: { morning: "05:00", afternoon: "12:00", evening: "16:00", night: "21:00" },
@@ -177,4 +179,72 @@ test("parseHhmm rejects malformed strings and serializeScheduleForUpsert strips 
   assert.equal("skip_mode" in payload, false);
   assert.equal("resolved_start_time" in payload, false);
   assert.equal("next_run" in payload, false);
+});
+
+test("resolveEffectiveKelvinRange uses workable auto range by default and honors override, and findClampedDevices detects narrower bulbs", () => {
+  const detected = {
+    detected: true,
+    workable_min: 2200,
+    workable_max: 4000,
+    full_min: 1500,
+    full_max: 9000,
+    has_disjoint_ranges: false,
+    light_count: 2,
+  };
+  assert.deepEqual(resolveEffectiveKelvinRange(SETTINGS, detected), {
+    min: 2200,
+    max: 4000,
+    isOverride: false,
+  });
+  assert.deepEqual(
+    resolveEffectiveKelvinRange(
+      { ...SETTINGS, kelvin_range_override: true, kelvin_min: 1500, kelvin_max: 9000 },
+      detected,
+    ),
+    { min: 1500, max: 9000, isOverride: true },
+  );
+
+  const devices: DeviceItem[] = [
+    {
+      entity_id: "light.tradfri",
+      name: "Tradfri",
+      domain: "light",
+      state: "on",
+      available: true,
+      area_id: null,
+      area_name: null,
+      floor_id: null,
+      floor_name: null,
+      floor_level: null,
+      is_dimmable: true,
+      supports_color_temp: true,
+      has_kelvin_bounds: true,
+      min_color_temp_kelvin: 2200,
+      max_color_temp_kelvin: 4000,
+      hidden: false,
+    },
+    {
+      entity_id: "light.lifx",
+      name: "LIFX",
+      domain: "light",
+      state: "on",
+      available: true,
+      area_id: null,
+      area_name: null,
+      floor_id: null,
+      floor_name: null,
+      floor_level: null,
+      is_dimmable: true,
+      supports_color_temp: true,
+      has_kelvin_bounds: true,
+      min_color_temp_kelvin: 1500,
+      max_color_temp_kelvin: 9000,
+      hidden: false,
+    },
+  ];
+  assert.deepEqual(
+    findClampedDevices(1800, ["light.tradfri", "light.lifx"], devices).map((d) => d.entity_id),
+    ["light.tradfri"],
+  );
+  assert.deepEqual(findClampedDevices(3000, ["light.tradfri", "light.lifx"], devices), []);
 });

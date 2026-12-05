@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -49,6 +49,14 @@ class EntityCapabilities:
     min_color_temp_kelvin: int
     max_color_temp_kelvin: int
     available: bool
+    supports_white: bool = False
+    supports_transition: bool = False
+    has_kelvin_bounds: bool = False
+
+    @property
+    def can_apply_kelvin(self) -> bool:
+        """Return True if HA can apply color_temp_kelvin (native CT, RGBWW, or color emulation)."""
+        return self.supports_color_temp or self.supports_color
 
 
 def get_entity_capabilities(
@@ -73,14 +81,18 @@ def get_entity_capabilities(
             min_color_temp_kelvin=DEFAULT_MIN_KELVIN,
             max_color_temp_kelvin=DEFAULT_MAX_KELVIN,
             available=available,
+            supports_white=False,
+            supports_transition=False,
+            has_kelvin_bounds=False,
         )
 
     attrs = st.attributes if st is not None else {}
     raw_modes = attrs.get("supported_color_modes")
     min_k = attrs.get("min_color_temp_kelvin")
     max_k = attrs.get("max_color_temp_kelvin")
+    raw_features = attrs.get("supported_features")
 
-    if not raw_modes or min_k is None or max_k is None:
+    if not raw_modes or min_k is None or max_k is None or raw_features is None:
         entry = ent_entry if ent_entry is not None else er.async_get(hass).async_get(entity_id)
         reg_caps = entry.capabilities if entry is not None and entry.capabilities else {}
         if not raw_modes:
@@ -89,6 +101,8 @@ def get_entity_capabilities(
             min_k = reg_caps.get("min_color_temp_kelvin")
         if max_k is None:
             max_k = reg_caps.get("max_color_temp_kelvin")
+        if raw_features is None and entry is not None and entry.supported_features:
+            raw_features = entry.supported_features
 
     modes = {str(m) for m in raw_modes} if raw_modes else set()
     low = int(min_k) if isinstance(min_k, int | float) and min_k > 0 else DEFAULT_MIN_KELVIN
@@ -96,15 +110,28 @@ def get_entity_capabilities(
     if low > high:
         low, high = high, low
 
+    is_dimmable = light.brightness_supported(modes) if modes else False
+    supports_ct = str(light.ColorMode.COLOR_TEMP) in modes
+    supports_color = light.color_supported(modes) if modes else False
+    supports_white = str(light.ColorMode.WHITE) in modes
+    has_kelvin_bounds = supports_ct or str(light.ColorMode.RGBWW) in modes
+    if isinstance(raw_features, int):
+        supports_transition = bool(raw_features & int(light.LightEntityFeature.TRANSITION))
+    else:
+        supports_transition = is_dimmable
+
     return EntityCapabilities(
         entity_id=entity_id,
         domain=domain,
-        is_dimmable=light.brightness_supported(modes) if modes else False,
-        supports_color_temp=str(light.ColorMode.COLOR_TEMP) in modes,
-        supports_color=light.color_supported(modes) if modes else False,
+        is_dimmable=is_dimmable,
+        supports_color_temp=supports_ct,
+        supports_color=supports_color,
         min_color_temp_kelvin=low,
         max_color_temp_kelvin=high,
         available=available,
+        supports_white=supports_white,
+        supports_transition=supports_transition,
+        has_kelvin_bounds=has_kelvin_bounds,
     )
 
 
@@ -119,6 +146,8 @@ def clamp_kelvin(kelvin: int, caps: EntityCapabilities) -> int:
 
 
 def _is_light_group(attrs: Mapping[str, Any]) -> bool:
+    if attrs.get("is_hue_group") is True:
+        return True
     members = attrs.get(ATTR_ENTITY_ID)
     return isinstance(members, list | tuple | set) and len(members) > 0
 
@@ -166,6 +195,11 @@ def _build_device_entry(
         "floor_level": floor_entry.level if floor_entry else None,
         "is_dimmable": caps.is_dimmable,
         "supports_color_temp": caps.supports_color_temp,
+        "supports_color": caps.supports_color,
+        "supports_white": caps.supports_white,
+        "supports_transition": caps.supports_transition,
+        "can_apply_kelvin": caps.can_apply_kelvin,
+        "has_kelvin_bounds": caps.has_kelvin_bounds,
         "min_color_temp_kelvin": caps.min_color_temp_kelvin,
         "max_color_temp_kelvin": caps.max_color_temp_kelvin,
         "hidden": eid in hidden_set,
@@ -264,6 +298,40 @@ def async_discover_devices(
         "groups": groups,
         "devices": visible,
         "hidden_devices": hidden_devices,
+        "kelvin_range": _compute_kelvin_range(visible),
+    }
+
+
+def _compute_kelvin_range(devices: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Compute workable (intersection) and full (union) Kelvin ranges across installed lights."""
+    kelvin_devs = [d for d in devices if d.get("has_kelvin_bounds")]
+    if not kelvin_devs:
+        return {
+            "detected": False,
+            "workable_min": DEFAULT_MIN_KELVIN,
+            "workable_max": DEFAULT_MAX_KELVIN,
+            "full_min": DEFAULT_MIN_KELVIN,
+            "full_max": DEFAULT_MAX_KELVIN,
+            "has_disjoint_ranges": False,
+            "light_count": 0,
+        }
+
+    mins = [int(d["min_color_temp_kelvin"]) for d in kelvin_devs]
+    maxs = [int(d["max_color_temp_kelvin"]) for d in kelvin_devs]
+    full_min = min(mins)
+    full_max = max(maxs)
+    overlap_min = max(mins)
+    overlap_max = min(maxs)
+    disjoint = overlap_min > overlap_max
+
+    return {
+        "detected": True,
+        "workable_min": full_min if disjoint else overlap_min,
+        "workable_max": full_max if disjoint else overlap_max,
+        "full_min": full_min,
+        "full_max": full_max,
+        "has_disjoint_ranges": disjoint,
+        "light_count": len(kelvin_devs),
     }
 
 

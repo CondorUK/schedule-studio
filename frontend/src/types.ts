@@ -72,6 +72,9 @@ export interface StudioSettings {
   fade_step_seconds: number;
   fade_override_tolerance_pct: number;
   rescue_off_dwell_seconds: number;
+  kelvin_range_override?: boolean;
+  kelvin_min?: number | null;
+  kelvin_max?: number | null;
 }
 
 export interface ConflictItem {
@@ -99,6 +102,11 @@ export interface RescueLampSnapshot {
   brightness_pct: number;
   color_temp_kelvin?: number;
   hs_color?: [number, number];
+  xy_color?: [number, number];
+  rgb_color?: [number, number, number];
+  rgbw_color?: [number, number, number, number];
+  rgbww_color?: [number, number, number, number, number];
+  white?: boolean;
   saved_at?: string;
 }
 
@@ -127,9 +135,24 @@ export interface DeviceItem {
   floor_level: number | null;
   is_dimmable: boolean;
   supports_color_temp: boolean;
+  supports_color?: boolean;
+  supports_white?: boolean;
+  supports_transition?: boolean;
+  can_apply_kelvin?: boolean;
+  has_kelvin_bounds?: boolean;
   min_color_temp_kelvin: number;
   max_color_temp_kelvin: number;
   hidden: boolean;
+}
+
+export interface KelvinRangeInfo {
+  detected: boolean;
+  workable_min: number;
+  workable_max: number;
+  full_min: number;
+  full_max: number;
+  has_disjoint_ranges: boolean;
+  light_count: number;
 }
 
 export interface AreaGroup {
@@ -150,6 +173,7 @@ export interface DeviceDiscovery {
   groups: FloorGroup[] | AreaGroup[];
   devices: DeviceItem[];
   hidden_devices: DeviceItem[];
+  kelvin_range?: KelvinRangeInfo;
 }
 
 export interface SunTimesInfo {

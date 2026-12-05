@@ -1,6 +1,12 @@
 import { html, nothing, type TemplateResult } from "lit";
 import { renderDevicePicker } from "./device-picker.ts";
-import { WEEKDAYS, isDraftDirty, parseHhmm } from "./helpers.ts";
+import {
+  WEEKDAYS,
+  findClampedDevices,
+  isDraftDirty,
+  parseHhmm,
+  resolveEffectiveKelvinRange,
+} from "./helpers.ts";
 import type { ScheduleItem, StudioState, TriggerType, WeekdayKey } from "./types.ts";
 
 export interface EditorCallbacks {
@@ -541,42 +547,75 @@ export function renderEditorView(
                   />
                 </div>
 
-                <div class="ed-field">
-                  <div class="ed-inline">
-                    <label>Colour Temperature</label>
-                    <strong>${draft.color_temp} K</strong>
-                  </div>
-                  <div class="ss-chip-row">
-                    ${PRESET_LIST.map((p) => {
-                      const k = state.settings.presets[p.key];
-                      const active = draft.color_preset === p.key && draft.color_temp === k;
-                      return html`
-                        <button
-                          type="button"
-                          class="ss-chip ${active ? "active amber" : ""}"
-                          ?disabled=${readonly}
-                          @click=${() => cb.onPatchDraft({ color_preset: p.key, color_temp: k })}
-                        >
-                          <span>${p.label}</span>
-                        </button>
-                      `;
-                    })}
-                  </div>
-                  <input
-                    class="ss-kelvin-slider"
-                    type="range"
-                    min="2000"
-                    max="6500"
-                    step="50"
-                    .value=${String(draft.color_temp)}
-                    ?disabled=${readonly}
-                    @input=${(e: Event) =>
-                      cb.onPatchDraft({
-                        color_preset: "custom",
-                        color_temp: Number((e.target as HTMLInputElement).value),
-                      })}
-                  />
-                </div>
+                ${(() => {
+                  const kr = resolveEffectiveKelvinRange(
+                    state.settings,
+                    state.devices.kelvin_range,
+                  );
+                  const sMin = Math.min(kr.min, draft.color_temp);
+                  const sMax = Math.max(kr.max, draft.color_temp);
+                  const clamped = findClampedDevices(
+                    draft.color_temp,
+                    draft.entities,
+                    state.devices.devices,
+                  );
+                  return html`
+                    <div class="ed-field">
+                      <div class="ed-inline">
+                        <label>
+                          Colour Temperature
+                          <span class="sc-meta">
+                            (${kr.min}–${kr.max} K · ${kr.isOverride ? "Override" : "Auto"})
+                          </span>
+                        </label>
+                        <strong>${draft.color_temp} K</strong>
+                      </div>
+                      <div class="ss-chip-row">
+                        ${PRESET_LIST.map((p) => {
+                          const k = state.settings.presets[p.key];
+                          const active = draft.color_preset === p.key && draft.color_temp === k;
+                          return html`
+                            <button
+                              type="button"
+                              class="ss-chip ${active ? "active amber" : ""}"
+                              ?disabled=${readonly}
+                              @click=${() => cb.onPatchDraft({ color_preset: p.key, color_temp: k })}
+                            >
+                              <span>${p.label}</span>
+                            </button>
+                          `;
+                        })}
+                      </div>
+                      <input
+                        class="ss-kelvin-slider"
+                        type="range"
+                        min=${String(sMin)}
+                        max=${String(sMax)}
+                        step="50"
+                        .value=${String(draft.color_temp)}
+                        ?disabled=${readonly}
+                        @input=${(e: Event) =>
+                          cb.onPatchDraft({
+                            color_preset: "custom",
+                            color_temp: Number((e.target as HTMLInputElement).value),
+                          })}
+                      />
+                      ${clamped.length > 0
+                        ? html`
+                            <div class="sc-meta" style="color:var(--warning-color, #ff9800);">
+                              Clamped at runtime:
+                              ${clamped
+                                .map(
+                                  (d) =>
+                                    `${d.name} (${d.min_color_temp_kelvin}–${d.max_color_temp_kelvin} K)`,
+                                )
+                                .join(", ")}
+                            </div>
+                          `
+                        : nothing}
+                    </div>
+                  `;
+                })()}
 
                 <label class="ed-inline" style="cursor:pointer;">
                   <span class="ed-row-label">Include already-on lights (glide smoothly)</span>

@@ -33,7 +33,7 @@ from .const import (
     MIN_FADE_DURATION,
 )
 from .discovery import EntityCapabilities, clamp_kelvin, get_entity_capabilities
-from .rescue import FadeRescueManager
+from .rescue import FadeRescueManager, extract_color_snapshot
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -183,7 +183,7 @@ class FadeEngine:
 
         if action == ACTION_OFF:
             svc_data: dict[str, Any] = {"entity_id": eid}
-            if caps.is_dimmable and default_transition > 0:
+            if caps.is_dimmable and caps.supports_transition and default_transition > 0:
                 svc_data["transition"] = default_transition
             await self._async_safe_call("light", "turn_off", svc_data)
             return
@@ -193,9 +193,9 @@ class FadeEngine:
         svc_data = {"entity_id": eid}
         if caps.is_dimmable:
             svc_data["brightness_pct"] = max(1, min(100, int(brightness)))
-            if caps.supports_color_temp and color_temp is not None:
+            if caps.can_apply_kelvin and color_temp is not None:
                 svc_data["color_temp_kelvin"] = clamp_kelvin(color_temp, caps)
-            if default_transition > 0:
+            if caps.supports_transition and default_transition > 0:
                 svc_data["transition"] = default_transition
         await self._async_safe_call("light", "turn_on", svc_data)
 
@@ -407,13 +407,10 @@ class FadeEngine:
                 continue
             start_pct = _brightness_to_pct(state.attributes.get("brightness")) or 100
             start_pcts[eid] = start_pct
-            snapshot: dict[str, Any] = {"brightness_pct": start_pct}
-            ct_k = state.attributes.get("color_temp_kelvin")
-            hs_c = state.attributes.get("hs_color")
-            if caps.supports_color_temp and isinstance(ct_k, int | float):
-                snapshot["color_temp_kelvin"] = int(ct_k)
-            elif caps.supports_color and isinstance(hs_c, list | tuple) and len(hs_c) == 2:
-                snapshot["hs_color"] = [float(hs_c[0]), float(hs_c[1])]
+            snapshot: dict[str, Any] = {
+                "brightness_pct": start_pct,
+                **extract_color_snapshot(state, caps),
+            }
             await self._rescue.async_record_snapshot(eid, snapshot)
 
         if not start_pcts:
@@ -430,6 +427,7 @@ class FadeEngine:
             fade,
             lambda f: self._async_run_fade_off(
                 fade=f,
+                dimmable_caps=dimmable_caps,
                 start_pcts=start_pcts,
                 duration_minutes=dur_min,
                 step_seconds=step_seconds,
@@ -476,20 +474,21 @@ class FadeEngine:
         target_pct: int,
         target_kelvin: int | None,
     ) -> None:
-        # Step 0: gently ignite off lamps at 1% with transition: 2
+        # Step 0: gently ignite off lamps at 1% (transition: 2 when supported)
         if off_lamps:
+            ignite_coros = []
             for eid in sorted(off_lamps):
                 if eid not in fade.active_lamps:
                     continue
                 caps = dimmable_caps[eid]
-                ignite_data: dict[str, Any] = {
-                    "entity_id": eid,
-                    "brightness_pct": 1,
-                    "transition": 2,
-                }
-                if caps.supports_color_temp and target_kelvin is not None:
+                ignite_data: dict[str, Any] = {"entity_id": eid, "brightness_pct": 1}
+                if caps.supports_transition:
+                    ignite_data["transition"] = 2
+                if caps.can_apply_kelvin and target_kelvin is not None:
                     ignite_data["color_temp_kelvin"] = clamp_kelvin(target_kelvin, caps)
-                await self._async_safe_call("light", "turn_on", ignite_data)
+                ignite_coros.append(self._async_safe_call("light", "turn_on", ignite_data))
+            if ignite_coros:
+                await asyncio.gather(*ignite_coros)
             ignited = await self._async_wait_for_ignition(off_lamps & fade.active_lamps)
             if not ignited:
                 # Zero off lamps woke up within ignition timeout; drop them cleanly
@@ -529,7 +528,9 @@ class FadeEngine:
             if not fade.active_lamps:
                 break
 
+            step_started = time.monotonic()
             frac = i / total_steps
+            step_coros = []
             for eid in sorted(fade.active_lamps):
                 caps = dimmable_caps[eid]
                 if eid in off_lamps:
@@ -537,9 +538,10 @@ class FadeEngine:
                     svc_data: dict[str, Any] = {
                         "entity_id": eid,
                         "brightness_pct": next_pct,
-                        "transition": step_seconds,
                     }
-                    if caps.supports_color_temp and target_kelvin is not None:
+                    if caps.supports_transition:
+                        svc_data["transition"] = step_seconds
+                    if caps.can_apply_kelvin and target_kelvin is not None:
                         svc_data["color_temp_kelvin"] = clamp_kelvin(target_kelvin, caps)
                 else:
                     start_pct, start_k = glide_start[eid]
@@ -547,9 +549,10 @@ class FadeEngine:
                     svc_data = {
                         "entity_id": eid,
                         "brightness_pct": next_pct,
-                        "transition": step_seconds,
                     }
-                    if caps.supports_color_temp and target_kelvin is not None:
+                    if caps.supports_transition:
+                        svc_data["transition"] = step_seconds
+                    if caps.can_apply_kelvin and target_kelvin is not None:
                         clamped_target = clamp_kelvin(target_kelvin, caps)
                         next_k = (
                             round(start_k + (clamped_target - start_k) * frac)
@@ -558,16 +561,21 @@ class FadeEngine:
                         )
                         svc_data["color_temp_kelvin"] = clamp_kelvin(next_k, caps)
 
-                await self._async_safe_call("light", "turn_on", svc_data)
+                step_coros.append(self._async_safe_call("light", "turn_on", svc_data))
                 expected_prev[eid] = next_pct
 
+            if step_coros:
+                await asyncio.gather(*step_coros)
+
             if i < total_steps:
-                await self._sleep(step_seconds)
+                elapsed = time.monotonic() - step_started
+                await self._sleep(max(0.0, step_seconds - elapsed))
 
     async def _async_run_fade_off(
         self,
         *,
         fade: ActiveFade,
+        dimmable_caps: dict[str, EntityCapabilities],
         start_pcts: dict[str, int],
         duration_minutes: int,
         step_seconds: int,
@@ -598,18 +606,27 @@ class FadeEngine:
                 break
 
             if i < total_steps:
+                step_started = time.monotonic()
                 frac = i / total_steps
+                step_coros = []
                 for eid in sorted(fade.active_lamps):
+                    caps = dimmable_caps[eid]
                     next_pct = max(1, round(start_pcts[eid] * ((1.0 - frac) ** FADE_OFF_GAMMA)))
-                    await self._async_safe_call(
-                        "light",
-                        "turn_on",
-                        {"entity_id": eid, "brightness_pct": next_pct, "transition": step_seconds},
-                    )
+                    svc_data: dict[str, Any] = {"entity_id": eid, "brightness_pct": next_pct}
+                    if caps.supports_transition:
+                        svc_data["transition"] = step_seconds
+                    step_coros.append(self._async_safe_call("light", "turn_on", svc_data))
                     expected_prev[eid] = next_pct
-                await self._sleep(step_seconds)
+                if step_coros:
+                    await asyncio.gather(*step_coros)
+                elapsed = time.monotonic() - step_started
+                await self._sleep(max(0.0, step_seconds - elapsed))
             else:
                 # CRITICAL HARDWARE INVARIANT (LIFX UDP bounce guard):
                 # Omit 'transition' on the final 1% -> off light.turn_off call.
-                for eid in sorted(fade.active_lamps):
-                    await self._async_safe_call("light", "turn_off", {"entity_id": eid})
+                await asyncio.gather(
+                    *(
+                        self._async_safe_call("light", "turn_off", {"entity_id": eid})
+                        for eid in sorted(fade.active_lamps)
+                    )
+                )

@@ -80,11 +80,16 @@ def test_discovery_floor_ordering_filtering_and_offline_lights(hass: HomeAssista
     hass.states.async_set(
         "light.offline_lamp", STATE_UNAVAILABLE, {"friendly_name": "Offline Lamp"}
     )
-    # Light group MUST be excluded
+    # Light group MUST be excluded (HA Light Group AND Philips Hue Room/Zone)
     hass.states.async_set(
         "light.all_lights",
         "on",
         {"friendly_name": "All Lights", "entity_id": ["light.bed_lamp"]},
+    )
+    hass.states.async_set(
+        "light.living_room_hue_zone",
+        "on",
+        {"friendly_name": "Living Room Zone", "is_hue_group": True},
     )
     # Segment sub-entity MUST be excluded
     hass.states.async_set("light.strip_segment_1", "on", {"friendly_name": "Strip Seg 1"})
@@ -188,3 +193,65 @@ def test_capabilities_kelvin_clamp_and_target_expansion(hass: HomeAssistant) -> 
         "light.l1"
     }
     assert "light.l1" in expand_target_entities(hass, {"entity_id": "all"}, domain_filter="light")
+
+
+def test_discovery_dynamic_kelvin_range_and_color_transition_caps(hass: HomeAssistant) -> None:
+    # LIFX wide range (1500-9000K) + IKEA Tradfri narrow range (2200-4000K)
+    hass.states.async_set(
+        "light.lifx_bulb",
+        "on",
+        {
+            "friendly_name": "LIFX Bulb",
+            "supported_color_modes": ["color_temp", "hs"],
+            "supported_features": 32,  # LightEntityFeature.TRANSITION
+            "min_color_temp_kelvin": 1500,
+            "max_color_temp_kelvin": 9000,
+        },
+    )
+    hass.states.async_set(
+        "light.tradfri_bulb",
+        "on",
+        {
+            "friendly_name": "Tradfri Bulb",
+            "supported_color_modes": ["color_temp"],
+            "supported_features": 0,  # no TRANSITION
+            "min_color_temp_kelvin": 2200,
+            "max_color_temp_kelvin": 4000,
+        },
+    )
+    # RGBWW strip without explicit color_temp mode
+    hass.states.async_set(
+        "light.wled_rgbww",
+        "on",
+        {
+            "friendly_name": "WLED RGBWW",
+            "supported_color_modes": ["rgbww"],
+            "supported_features": 32,
+            "min_color_temp_kelvin": 2000,
+            "max_color_temp_kelvin": 6500,
+        },
+    )
+
+    caps_lifx = get_entity_capabilities(hass, "light.lifx_bulb")
+    assert caps_lifx.supports_transition is True
+    assert caps_lifx.can_apply_kelvin is True
+
+    caps_tradfri = get_entity_capabilities(hass, "light.tradfri_bulb")
+    assert caps_tradfri.supports_transition is False
+    assert caps_tradfri.can_apply_kelvin is True
+
+    caps_rgbww = get_entity_capabilities(hass, "light.wled_rgbww")
+    assert caps_rgbww.supports_color_temp is False
+    assert caps_rgbww.supports_color is True
+    assert caps_rgbww.can_apply_kelvin is True
+
+    result = async_discover_devices(hass)
+    kr = result["kelvin_range"]
+    assert kr["detected"] is True
+    # Workable intersection across LIFX (1500-9000), Tradfri (2200-4000), RGBWW (2000-6500) -> 2200-4000
+    assert kr["workable_min"] == 2200
+    assert kr["workable_max"] == 4000
+    # Full hardware span -> 1500-9000
+    assert kr["full_min"] == 1500
+    assert kr["full_max"] == 9000
+    assert kr["has_disjoint_ranges"] is False
