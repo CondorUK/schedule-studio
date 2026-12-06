@@ -9,7 +9,7 @@ echo "==> Building Schedule Studio frontend bundle..."
 
 echo "==> Deploying custom_components/schedule_studio -> ${TARGET_DIR}"
 mkdir -p "${TARGET_DIR}"
-rsync -av --delete \
+rsync -rltv --inplace --delete \
   --exclude "__pycache__/" \
   --exclude "*.pyc" \
   "${REPO_ROOT}/custom_components/schedule_studio/" \
