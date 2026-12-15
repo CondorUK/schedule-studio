@@ -176,10 +176,13 @@ export interface DeviceDiscovery {
   kelvin_range?: KelvinRangeInfo;
 }
 
-export interface SunTimesInfo {
-  date: string;
+export interface SunDayTimes {
   sunrise: string;
   sunset: string;
+}
+
+export interface SunTimesInfo extends SunDayTimes {
+  date: string;
   source: string;
 }
 
@@ -211,6 +214,7 @@ export interface StudioState {
     time: string;
   } | null;
   sun_times: SunTimesInfo;
+  sun_times_by_date?: Record<string, SunDayTimes>;
   options: StudioOptions;
   permissions: StudioPermissions;
   devices: DeviceDiscovery;

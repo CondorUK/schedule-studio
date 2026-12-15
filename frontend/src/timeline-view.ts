@@ -1,6 +1,7 @@
 import { html, nothing, type TemplateResult } from "lit";
 import {
   buildTimelineBars,
+  getSunTimesForDate,
   kelvinToRgb,
   parseHhmm,
   upcomingWeekdayDates,
@@ -15,15 +16,18 @@ export function renderTimelineView(
 ): TemplateResult {
   const days = upcomingWeekdayDates(state.sun_times.date);
   const currentDayInfo = days.find((d) => d.key === selectedDay);
+  const targetIso = currentDayInfo?.iso ?? state.sun_times.date;
+  const daySun = getSunTimesForDate(state.sun_times, state.sun_times_by_date, targetIso);
   const bars = buildTimelineBars(
     state.schedules,
     selectedDay,
     state.sun_times.date,
     state.conflicts,
+    state.sun_times_by_date,
   );
 
-  const sunriseMin = parseHhmm(state.sun_times.sunrise);
-  const sunsetMin = parseHhmm(state.sun_times.sunset);
+  const sunriseMin = parseHhmm(daySun.sunrise);
+  const sunsetMin = parseHhmm(daySun.sunset);
   const sunrisePct = sunriseMin !== null ? (sunriseMin / 1440) * 100 : null;
   const sunsetPct = sunsetMin !== null ? (sunsetMin / 1440) * 100 : null;
 
@@ -48,8 +52,8 @@ export function renderTimelineView(
     </div>
 
     <div class="tl-legend">
-      <span>Sunrise ${state.sun_times.sunrise}</span>
-      <span>Sunset ${state.sun_times.sunset}</span>
+      <span>Sunrise ${daySun.sunrise}</span>
+      <span>Sunset ${daySun.sunset}</span>
       ${nowPct !== null ? html`<span>Red line = Now</span>` : nothing}
     </div>
 
@@ -63,10 +67,10 @@ export function renderTimelineView(
       </div>
 
       ${sunrisePct !== null
-        ? html`<div class="tl-marker" style="left:${sunrisePct}%" title="Sunrise ${state.sun_times.sunrise}"></div>`
+        ? html`<div class="tl-marker" style="left:${sunrisePct}%" title="Sunrise ${daySun.sunrise}"></div>`
         : nothing}
       ${sunsetPct !== null
-        ? html`<div class="tl-marker" style="left:${sunsetPct}%" title="Sunset ${state.sun_times.sunset}"></div>`
+        ? html`<div class="tl-marker" style="left:${sunsetPct}%" title="Sunset ${daySun.sunset}"></div>`
         : nothing}
       ${nowPct !== null
         ? html`<div class="tl-marker now" style="left:${nowPct}%" title="Now"></div>`

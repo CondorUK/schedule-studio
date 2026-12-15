@@ -6,6 +6,7 @@ import {
   createEmptyDraft,
   describeSkipAction,
   findClampedDevices,
+  getSunTimesForDate,
   isDraftDirty,
   kelvinToRgb,
   parseHhmm,
@@ -247,4 +248,53 @@ test("resolveEffectiveKelvinRange uses workable auto range by default and honors
     ["light.tradfri"],
   );
   assert.deepEqual(findClampedDevices(3000, ["light.tradfri", "light.lifx"], devices), []);
+});
+
+test("getSunTimesForDate and buildTimelineBars vary sunrise/sunset markers and sun-triggered bars per day", () => {
+  // 2026-03-28 is Saturday (before UK BST shift); 2026-03-30 is Monday (after BST shift)
+  const sunToday = { date: "2026-03-28", sunrise: "05:50", sunset: "18:26", source: "astral" };
+  const sunByDate = {
+    "2026-03-27": { sunrise: "05:52", sunset: "18:24" },
+    "2026-03-28": { sunrise: "05:50", sunset: "18:26" },
+    "2026-03-29": { sunrise: "06:47", sunset: "19:28" },
+    "2026-03-30": { sunrise: "06:45", sunset: "19:30" },
+  };
+
+  assert.deepEqual(getSunTimesForDate(sunToday, sunByDate, "2026-03-28"), {
+    sunrise: "05:50",
+    sunset: "18:26",
+  });
+  assert.deepEqual(getSunTimesForDate(sunToday, sunByDate, "2026-03-30"), {
+    sunrise: "06:45",
+    sunset: "19:30",
+  });
+  assert.deepEqual(getSunTimesForDate(sunToday, undefined, "2026-03-30"), {
+    sunrise: "05:50",
+    sunset: "18:26",
+  });
+
+  const sunsetToSunrise = makeSched({
+    id: "sun_pair",
+    days: ["sat", "sun", "mon"],
+    trigger_type: "sunset",
+    sun_offset: -15,
+    has_earliest: true,
+    earliest_time: "18:15",
+    resolved_start_time: "18:15", // today (Sat): 18:26 - 15 = 18:11 -> clamped to 18:15
+    has_off_time: true,
+    off_trigger_type: "sunrise",
+    off_sun_offset: 0,
+    resolved_off_time: "05:50",
+  });
+
+  const satBars = buildTimelineBars([sunsetToSunrise], "sat", "2026-03-28", [], sunByDate);
+  const satHead = satBars.find((b) => !b.isOvernightTail)!;
+  assert.equal(satHead.timeRangeLabel, "18:15 → 05:50 (+1d)");
+
+  // On Monday (after BST shift): start = 19:30 - 15 = 19:15 (no clamp), off = 06:45
+  const monBars = buildTimelineBars([sunsetToSunrise], "mon", "2026-03-28", [], sunByDate);
+  const monTail = monBars.find((b) => b.isOvernightTail)!;
+  const monHead = monBars.find((b) => !b.isOvernightTail)!;
+  assert.equal(monTail.timeRangeLabel, "00:00 → 06:45");
+  assert.equal(monHead.timeRangeLabel, "19:15 → 06:45 (+1d)");
 });

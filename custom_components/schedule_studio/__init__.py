@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -193,6 +193,14 @@ class ScheduleStudioRuntime:
         now_local = dt_util.now()
         today = now_local.date()
         sun_times = self.scheduler.sun_cache.get_sun_times(self.hass, today)
+        sun_times_by_date: dict[str, dict[str, str]] = {}
+        for offset in range(-1, 7):
+            day = today + timedelta(days=offset)
+            day_sun = self.scheduler.sun_cache.get_sun_times(self.hass, day)
+            sun_times_by_date[day.isoformat()] = {
+                "sunrise": format_hhmm(day_sun.sunrise_min),
+                "sunset": format_hhmm(day_sun.sunset_min),
+            }
         conflicts = detect_conflicts(
             self.hass,
             self.store.schedules,
@@ -219,6 +227,7 @@ class ScheduleStudioRuntime:
                 "sunset": format_hhmm(sun_times.sunset_min),
                 "source": sun_times.source,
             },
+            "sun_times_by_date": sun_times_by_date,
             "options": {
                 CONF_SHADOW_MODE: self.shadow_mode,
                 CONF_NON_ADMIN_ROLE: self.non_admin_role,

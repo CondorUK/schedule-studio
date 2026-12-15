@@ -4,6 +4,9 @@ import type {
   KelvinRangeInfo,
   ScheduleItem,
   StudioSettings,
+  SunDayTimes,
+  SunTimesInfo,
+  TriggerType,
   WeekdayKey,
 } from "./types.ts";
 
@@ -222,17 +225,59 @@ export interface TimelineBar {
   timeRangeLabel: string;
 }
 
+export function getSunTimesForDate(
+  sunTimes: SunTimesInfo,
+  sunTimesByDate: Readonly<Record<string, SunDayTimes>> | undefined,
+  isoDate: string,
+): SunDayTimes {
+  const entry = sunTimesByDate?.[isoDate];
+  return entry ? { sunrise: entry.sunrise, sunset: entry.sunset } : { sunrise: sunTimes.sunrise, sunset: sunTimes.sunset };
+}
+
+function resolveLegMinutesForDay(
+  triggerType: TriggerType,
+  timeStr: string,
+  sunOffset: number,
+  hasEarliest: boolean,
+  earliestStr: string,
+  hasLatest: boolean,
+  latestStr: string,
+  fallbackResolved: string | null | undefined,
+  daySun: SunDayTimes | undefined,
+): number | null {
+  if (triggerType === "time") {
+    return parseHhmm(fallbackResolved ?? timeStr);
+  }
+  if (!daySun) {
+    return parseHhmm(fallbackResolved ?? timeStr);
+  }
+  const base = parseHhmm(triggerType === "sunrise" ? daySun.sunrise : daySun.sunset);
+  if (base === null) return parseHhmm(fallbackResolved ?? timeStr);
+  const offset = Math.max(-180, Math.min(180, Math.round(sunOffset || 0)));
+  let total = Math.max(0, Math.min(1439, base + offset));
+  const earliest = hasEarliest ? parseHhmm(earliestStr) : null;
+  const latest = hasLatest ? parseHhmm(latestStr) : null;
+  if (!(earliest !== null && latest !== null && earliest > latest)) {
+    if (earliest !== null && total < earliest) total = earliest;
+    if (latest !== null && total > latest) total = latest;
+  }
+  return total;
+}
+
 export function buildTimelineBars(
   schedules: readonly ScheduleItem[],
   dayKey: WeekdayKey,
   todayIso: string,
   conflicts: readonly ConflictItem[],
+  sunTimesByDate?: Readonly<Record<string, SunDayTimes>>,
 ): TimelineBar[] {
   const upcoming = upcomingWeekdayDates(todayIso);
   const selectedDay = upcoming.find((d) => d.key === dayKey);
   const targetIso = selectedDay?.iso ?? todayIso;
   const prevIso = addDaysIso(targetIso, -1);
   const prevKey = weekdayFromIso(prevIso);
+  const targetSun = sunTimesByDate?.[targetIso];
+  const prevSun = sunTimesByDate?.[prevIso] ?? targetSun;
 
   const conflictIds = new Set<string>();
   for (const c of conflicts) {
@@ -246,20 +291,55 @@ export function buildTimelineBars(
 
   for (const sched of schedules) {
     if (!sched.enabled) continue;
-    const startMin = parseHhmm(sched.resolved_start_time ?? sched.time);
+    const startMin = resolveLegMinutesForDay(
+      sched.trigger_type,
+      sched.time,
+      sched.sun_offset,
+      sched.has_earliest,
+      sched.earliest_time,
+      sched.has_latest,
+      sched.latest_time,
+      sched.resolved_start_time,
+      targetSun,
+    );
     if (startMin === null) continue;
     const offMin =
       sched.has_off_time && sched.action === "on"
-        ? parseHhmm(sched.resolved_off_time ?? sched.off_time)
+        ? resolveLegMinutesForDay(
+            sched.off_trigger_type,
+            sched.off_time,
+            sched.off_sun_offset,
+            sched.off_has_earliest,
+            sched.off_earliest_time,
+            sched.off_has_latest,
+            sched.off_latest_time,
+            sched.resolved_off_time,
+            targetSun,
+          )
         : null;
     const isOvernight = offMin !== null && offMin < startMin;
+    const prevStartMin =
+      offMin !== null
+        ? resolveLegMinutesForDay(
+            sched.trigger_type,
+            sched.time,
+            sched.sun_offset,
+            sched.has_earliest,
+            sched.earliest_time,
+            sched.has_latest,
+            sched.latest_time,
+            sched.resolved_start_time,
+            prevSun,
+          )
+        : null;
+    const prevWasOvernight = offMin !== null && prevStartMin !== null && offMin < prevStartMin;
     const fadeMin = sched.fade_type === "slow" ? Math.max(0, sched.fade_duration) : 0;
 
     const startsOnDay = sched.is_one_off
       ? sched.one_off_date === targetIso
       : sched.days.includes(dayKey);
     const tailFromPrev =
-      isOvernight &&
+      prevWasOvernight &&
       (sched.is_one_off ? sched.one_off_date === prevIso : sched.days.includes(prevKey));
 
     const oneOffLabel = sched.is_one_off ? formatShortDate(sched.one_off_date) : "";

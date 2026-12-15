@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
+from unittest.mock import patch
 
+from homeassistant.const import SUN_EVENT_SUNRISE
 from homeassistant.core import HomeAssistant
+from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.schedule_studio.const import (
@@ -228,3 +232,40 @@ async def test_ws_subscribe_survives_options_flow_reload(
     live_ev = await admin.receive_json()
     assert live_ev["type"] == "event"
     assert any(s["id"] == "post_reload" for s in live_ev["event"]["schedules"])
+
+
+async def test_ws_get_state_includes_per_day_sun_times_for_upcoming_week(
+    hass: HomeAssistant, hass_ws_client: Any
+) -> None:
+    await hass.config.async_set_time_zone("UTC")
+    entry = await _setup_entry(hass, non_admin_role=ROLE_FULL_EDIT)
+    admin = await _make_ws_for_user(hass, hass_ws_client, is_admin=True)
+
+    today = dt_util.now().date()
+
+    def _varying_astral(_hass: HomeAssistant, event: str, target_date: date) -> datetime:
+        delta = (target_date - today).days
+        base_min = (7 * 60 + delta * 3) if event == SUN_EVENT_SUNRISE else (17 * 60 - delta * 2)
+        h, m = divmod(base_min, 60)
+        return datetime(target_date.year, target_date.month, target_date.day, h, m, tzinfo=UTC)
+
+    with patch(
+        "custom_components.schedule_studio.sun_utils.sun_helper.get_astral_event_date",
+        side_effect=_varying_astral,
+    ):
+        entry.runtime_data.scheduler.sun_cache.invalidate()
+        await admin.send_json_auto_id({"type": f"{DOMAIN}/get_state"})
+        resp = await admin.receive_json()
+
+    assert resp["success"] is True
+    by_date = resp["result"]["sun_times_by_date"]
+    assert set(by_date.keys()) == {(today + timedelta(days=d)).isoformat() for d in range(-1, 7)}
+    assert by_date[today.isoformat()] == {"sunrise": "07:00", "sunset": "17:00"}
+    assert by_date[(today + timedelta(days=3)).isoformat()] == {
+        "sunrise": "07:09",
+        "sunset": "16:54",
+    }
+    assert by_date[(today - timedelta(days=1)).isoformat()] == {
+        "sunrise": "06:57",
+        "sunset": "17:02",
+    }
