@@ -30,6 +30,7 @@ class ConflictsBinarySensor(BinarySensorEntity):
     _attr_name = "Conflicts"
     _attr_unique_id = f"{DOMAIN}_conflicts"
     _attr_device_class = BinarySensorDeviceClass.PROBLEM
+    _unrecorded_attributes = frozenset({"conflicts"})
 
     def __init__(self, runtime: ScheduleStudioRuntime) -> None:
         self._runtime = runtime

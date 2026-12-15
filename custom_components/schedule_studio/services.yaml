@@ -16,7 +16,7 @@ run_schedule:
         select:
           options:
             - start
-            - off
+            - "off"
     force_preview:
       name: Force preview
       description: Execute physical devices even when Shadow / Dry-Run Mode is active.

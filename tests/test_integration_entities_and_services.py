@@ -11,6 +11,7 @@ from homeassistant.const import STATE_OFF, STATE_ON
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import service as service_helper
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.schedule_studio.const import (
@@ -249,3 +250,25 @@ async def test_daily_refresh_updates_switch_and_rapid_delete_restore_keeps_regis
     await rt.scheduler.async_restore_schedule("sun_sw")
     await hass.async_block_till_done()
     assert ent_reg.async_get_entity_id("switch", DOMAIN, uid) is not None
+
+
+async def test_services_yaml_parses_cleanly_and_heavy_attributes_unrecorded(
+    hass: HomeAssistant,
+) -> None:
+    """Regression: services.yaml keeps 'off' as string and excludes heavy attrs from Recorder."""
+    from custom_components.schedule_studio.binary_sensor import ConflictsBinarySensor
+    from custom_components.schedule_studio.sensor import ActiveSchedulesSensor, FadeRescueSensor
+
+    await _setup_entry(hass)
+    descriptions = await service_helper.async_get_all_descriptions(hass)
+    ss_services = descriptions.get(DOMAIN, {})
+    assert {"run_schedule", "smooth_fade", "skip_next", "cancel_fade"} <= set(ss_services)
+    leg_options = ss_services["run_schedule"]["fields"]["leg"]["selector"]["select"]["options"]
+    assert leg_options == ["start", "off"]
+    assert all(isinstance(opt, str) for opt in leg_options)
+
+    assert {"run_log", "active_fades"} <= ActiveSchedulesSensor._unrecorded_attributes
+    assert "lamps" in FadeRescueSensor._unrecorded_attributes
+    assert "conflicts" in ConflictsBinarySensor._unrecorded_attributes
+    active_st = hass.states.get("sensor.schedule_studio_active_schedules")
+    assert active_st is not None and "run_log" in active_st.attributes

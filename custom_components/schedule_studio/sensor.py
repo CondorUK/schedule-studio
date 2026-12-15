@@ -45,6 +45,8 @@ class ActiveSchedulesSensor(_ScheduleStudioSensorBase):
     _attr_name = "Active Schedules"
     _attr_unique_id = f"{DOMAIN}_active_schedules"
     _attr_icon = "mdi:calendar-check"
+    # Keep large/transient lists live in state without tripping HA Recorder's 16 KB attribute limit
+    _unrecorded_attributes = frozenset({"run_log", "active_fades"})
 
     @property
     def native_value(self) -> int:
@@ -66,6 +68,7 @@ class FadeRescueSensor(_ScheduleStudioSensorBase):
     _attr_name = "Fade Rescue"
     _attr_unique_id = f"{DOMAIN}_fade_rescue"
     _attr_icon = "mdi:lightbulb-on-outline"
+    _unrecorded_attributes = frozenset({"lamps"})
 
     @property
     def native_value(self) -> int:
