@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   bucketSchedules,
   buildTimelineBars,
@@ -297,4 +300,56 @@ test("getSunTimesForDate and buildTimelineBars vary sunrise/sunset markers and s
   const monHead = monBars.find((b) => !b.isOvernightTail)!;
   assert.equal(monTail.timeRangeLabel, "00:00 → 06:45");
   assert.equal(monHead.timeRangeLabel, "19:15 → 06:45 (+1d)");
+});
+
+test("THIRD_PARTY_LICENSES.md credits every bundled runtime dependency and manifest requirement", () => {
+  const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+  const noticesPath = resolve(repoRoot, "THIRD_PARTY_LICENSES.md");
+  assert.ok(existsSync(noticesPath), "THIRD_PARTY_LICENSES.md must exist at repo root");
+  const notices = readFileSync(noticesPath, "utf8");
+
+  // Collect direct + transitive runtime frontend dependencies bundled into schedule-studio-card.js
+  const frontendPkg = JSON.parse(
+    readFileSync(resolve(repoRoot, "frontend/package.json"), "utf8"),
+  ) as { dependencies?: Record<string, string> };
+  const visited = new Map<string, string>();
+  const queue = Object.keys(frontendPkg.dependencies ?? {});
+  while (queue.length > 0) {
+    const pkgName = queue.shift()!;
+    if (visited.has(pkgName) || pkgName.startsWith("@types/")) continue;
+    const pkgPath = resolve(repoRoot, "frontend/node_modules", pkgName, "package.json");
+    const pkgJson = JSON.parse(readFileSync(pkgPath, "utf8")) as {
+      license?: string;
+      dependencies?: Record<string, string>;
+    };
+    visited.set(pkgName, pkgJson.license ?? "");
+    for (const dep of Object.keys(pkgJson.dependencies ?? {})) {
+      if (!visited.has(dep)) queue.push(dep);
+    }
+  }
+
+  for (const [pkgName, license] of visited) {
+    assert.ok(
+      notices.includes(pkgName),
+      `THIRD_PARTY_LICENSES.md is missing bundled dependency '${pkgName}'`,
+    );
+    if (license) {
+      assert.ok(
+        notices.includes(license),
+        `THIRD_PARTY_LICENSES.md is missing license '${license}' for '${pkgName}'`,
+      );
+    }
+  }
+
+  // Also ensure any Python manifest.json requirements are documented
+  const manifest = JSON.parse(
+    readFileSync(resolve(repoRoot, "custom_components/schedule_studio/manifest.json"), "utf8"),
+  ) as { requirements?: string[] };
+  for (const req of manifest.requirements ?? []) {
+    const pkgName = req.split(/[=<>!~[\s]/)[0];
+    assert.ok(
+      notices.toLowerCase().includes(pkgName.toLowerCase()),
+      `THIRD_PARTY_LICENSES.md is missing Python requirement '${pkgName}'`,
+    );
+  }
 });

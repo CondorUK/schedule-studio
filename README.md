@@ -144,4 +144,4 @@ docker compose -f scripts/docker-compose.dev.yml up -d
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE). Bundled frontend library notices are listed in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
