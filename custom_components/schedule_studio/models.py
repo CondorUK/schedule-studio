@@ -178,7 +178,7 @@ def normalize_settings(raw: Mapping[str, Any] | None) -> dict[str, Any]:
                     raw_presets[key], MIN_KELVIN_BOUND, MAX_KELVIN_BOUND, default_val
                 )
 
-    result["default_transition"] = _clamp_int(raw.get("default_transition"), 0, 60, 1)
+    result["default_transition"] = _clamp_int(raw.get("default_transition"), 0, 2, 1)
     result["enable_sun_triggers"] = bool(raw.get("enable_sun_triggers", True))
     result["include_all_switches"] = bool(raw.get("include_all_switches", False))
     result["hidden_entities"] = _dedupe_str_list(raw.get("hidden_entities", []))

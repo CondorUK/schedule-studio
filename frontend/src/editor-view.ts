@@ -4,8 +4,10 @@ import {
   WEEKDAYS,
   findClampedDevices,
   formatFadeDuration,
+  getEffectiveFadeDuration,
   isDraftDirty,
   parseHhmm,
+  patchFadeDuration,
   resolveEffectiveKelvinRange,
 } from "./helpers.ts";
 import type { ScheduleItem, StudioState, TriggerType, WeekdayKey } from "./types.ts";
@@ -481,74 +483,52 @@ export function renderEditorView(
             <span>Lighting &amp; Fade</span>
           </div>
 
-          <div class="ss-chip-row">
-            <button
-              type="button"
-              class="ss-chip ${draft.fade_type === "fast" ? "active" : ""}"
-              ?disabled=${readonly}
-              @click=${() => cb.onPatchDraft({ fade_type: "fast", fade_duration: 0 })}
-            >
-              <ha-icon icon="mdi:flash-outline"></ha-icon>
-              <span>Instant</span>
-            </button>
-            <button
-              type="button"
-              class="ss-chip ${draft.fade_type === "slow" ? "active amber" : ""}"
-              ?disabled=${readonly}
-              @click=${() =>
-                cb.onPatchDraft({
-                  fade_type: "slow",
-                  fade_duration: draft.fade_duration >= 0.25 ? draft.fade_duration : 5,
-                })}
-            >
-              <ha-icon icon="mdi:chart-bell-curve-cumulative"></ha-icon>
-              <span>Smooth Fade</span>
-            </button>
-          </div>
-
-          ${draft.fade_type === "slow"
-            ? html`
-                <div class="ed-field">
-                  <div class="ed-inline">
-                    <label>Fade Duration</label>
-                    <strong>${formatFadeDuration(draft.fade_duration)}</strong>
-                  </div>
-                  <div class="ss-chip-row">
-                    ${(
-                      [
-                        [0.25, "15s"],
-                        [0.5, "30s"],
-                        [5, "5m"],
-                        [15, "15m"],
-                        [60, "60m"],
-                      ] as const
-                    ).map(
-                      ([val, label]) => html`
-                        <button
-                          type="button"
-                          class="ss-chip ${draft.fade_duration === val ? "active amber" : ""}"
-                          ?disabled=${readonly}
-                          @click=${() => cb.onPatchDraft({ fade_duration: val })}
-                        >
-                          <span>${label}</span>
-                        </button>
-                      `,
-                    )}
-                  </div>
-                  <input
-                    class="ss-range"
-                    type="range"
-                    min="1"
-                    max="60"
-                    step="1"
-                    .value=${String(Math.max(1, Math.round(draft.fade_duration)))}
-                    ?disabled=${readonly}
-                    @input=${(e: Event) =>
-                      cb.onPatchDraft({ fade_duration: Number((e.target as HTMLInputElement).value) })}
-                  />
+          ${(() => {
+            const effectiveFade = getEffectiveFadeDuration(draft);
+            const sliderVal = effectiveFade <= 0 ? 0 : Math.max(1, Math.round(effectiveFade));
+            return html`
+              <div class="ed-field">
+                <div class="ed-inline">
+                  <label>Fade</label>
+                  <strong>${formatFadeDuration(effectiveFade, state.settings.default_transition)}</strong>
                 </div>
-              `
-            : nothing}
+                <div class="ss-chip-row">
+                  ${(
+                    [
+                      [0, "Instant"],
+                      [0.25, "15s"],
+                      [0.5, "30s"],
+                      [5, "5m"],
+                      [15, "15m"],
+                      [60, "60m"],
+                    ] as const
+                  ).map(
+                    ([val, label]) => html`
+                      <button
+                        type="button"
+                        class="ss-chip ${effectiveFade === val ? (val === 0 ? "active" : "active amber") : ""}"
+                        ?disabled=${readonly}
+                        @click=${() => cb.onPatchDraft(patchFadeDuration(val))}
+                      >
+                        <span>${label}</span>
+                      </button>
+                    `,
+                  )}
+                </div>
+                <input
+                  class="ss-range"
+                  type="range"
+                  min="0"
+                  max="60"
+                  step="1"
+                  .value=${String(sliderVal)}
+                  ?disabled=${readonly}
+                  @input=${(e: Event) =>
+                    cb.onPatchDraft(patchFadeDuration(Number((e.target as HTMLInputElement).value)))}
+                />
+              </div>
+            `;
+          })()}
 
           ${draft.action === "on"
             ? html`

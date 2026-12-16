@@ -10,10 +10,12 @@ import {
   describeSkipAction,
   findClampedDevices,
   formatFadeDuration,
+  getEffectiveFadeDuration,
   getSunTimesForDate,
   isDraftDirty,
   kelvinToRgb,
   parseHhmm,
+  patchFadeDuration,
   resolveEffectiveKelvinRange,
   serializeScheduleForUpsert,
 } from "./helpers.ts";
@@ -304,10 +306,18 @@ test("getSunTimesForDate and buildTimelineBars vary sunrise/sunset markers and s
 });
 
 test("formatFadeDuration formats sub-minute seconds and minute durations cleanly", () => {
+  assert.equal(formatFadeDuration(0), "Instant");
+  assert.equal(formatFadeDuration(0, 0), "Instant (0s)");
+  assert.equal(formatFadeDuration(0, 1), "Instant (1s)");
   assert.equal(formatFadeDuration(0.25), "15s");
   assert.equal(formatFadeDuration(0.5), "30s");
   assert.equal(formatFadeDuration(1), "1 min");
   assert.equal(formatFadeDuration(60), "60 min");
+
+  assert.equal(getEffectiveFadeDuration({ fade_type: "fast", fade_duration: 5 }), 0);
+  assert.equal(getEffectiveFadeDuration({ fade_type: "slow", fade_duration: 0.5 }), 0.5);
+  assert.deepEqual(patchFadeDuration(0), { fade_type: "fast", fade_duration: 0 });
+  assert.deepEqual(patchFadeDuration(0.25), { fade_type: "slow", fade_duration: 0.25 });
 
   const quick = makeSched({
     id: "q30",

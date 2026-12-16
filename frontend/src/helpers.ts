@@ -54,8 +54,25 @@ export function formatHhmm(minutes: number): string {
   return `${h}:${m}`;
 }
 
-export function formatFadeDuration(minutes: number): string {
-  if (minutes > 0 && minutes < 1) {
+export function getEffectiveFadeDuration(
+  schedule: Pick<ScheduleItem, "fade_type" | "fade_duration">,
+): number {
+  return schedule.fade_type === "fast" || schedule.fade_duration <= 0 ? 0 : schedule.fade_duration;
+}
+
+export function patchFadeDuration(
+  minutes: number,
+): Pick<ScheduleItem, "fade_type" | "fade_duration"> {
+  return minutes <= 0
+    ? { fade_type: "fast", fade_duration: 0 }
+    : { fade_type: "slow", fade_duration: minutes };
+}
+
+export function formatFadeDuration(minutes: number, defaultTransition?: number): string {
+  if (minutes <= 0) {
+    return defaultTransition != null ? `Instant (${defaultTransition}s)` : "Instant";
+  }
+  if (minutes < 1) {
     return `${Math.round(minutes * 60)}s`;
   }
   return `${minutes} min`;

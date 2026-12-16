@@ -79,6 +79,7 @@ def test_normalize_settings_preserves_reserved_keys() -> None:
         {
             "buckets": {"evening": "17:30"},
             "presets": {"warm": 2800},
+            "default_transition": 10,
             "fade_step_seconds": 0,
             "rescue_off_dwell_seconds": 8,
             "global_times": {"bedtime": "22:30"},
@@ -88,6 +89,8 @@ def test_normalize_settings_preserves_reserved_keys() -> None:
     assert cfg["buckets"]["morning"] == "05:00"
     assert cfg["presets"]["warm"] == 2800
     assert cfg["presets"]["cosy"] == 2500
+    assert cfg["default_transition"] == 2
+    assert normalize_settings({"default_transition": 0})["default_transition"] == 0
     assert cfg["fade_step_seconds"] == 1
     assert cfg["rescue_off_dwell_seconds"] == 8
     assert cfg["global_times"] == {"bedtime": "22:30"}

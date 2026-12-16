@@ -238,19 +238,20 @@ export function renderSettingsView(
 
         <div class="ed-two-col">
           <div class="ed-field">
-            <label>Default Transition (s)</label>
-            <input
-              class="ed-input"
-              type="number"
-              min="0"
-              max="60"
-              .value=${String(draft.default_transition)}
+            <label>Instant Transition</label>
+            <select
+              class="ed-select"
+              .value=${String(Math.max(0, Math.min(2, draft.default_transition)))}
               ?disabled=${readonly}
               @change=${(e: Event) =>
                 cb.onPatchSettings({
-                  default_transition: Number((e.target as HTMLInputElement).value),
+                  default_transition: Number((e.target as HTMLSelectElement).value),
                 })}
-            />
+            >
+              <option value="0" ?selected=${draft.default_transition === 0}>0s — Immediate</option>
+              <option value="1" ?selected=${draft.default_transition === 1}>1s — Soft (Recommended)</option>
+              <option value="2" ?selected=${draft.default_transition === 2}>2s — Gentle</option>
+            </select>
           </div>
           <div class="ed-field">
             <label>Fade Step Interval (s)</label>
