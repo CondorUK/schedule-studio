@@ -59,8 +59,10 @@ def test_normalize_schedule_clamps_and_preserves_reserved_v11_keys() -> None:
     )
     assert sched["name"] == "Evening"
     assert sched["sun_offset"] == 180
-    assert sched["fade_duration"] == 30
+    assert sched["fade_duration"] == 60
     assert sched["brightness"] == 100
+    assert normalize_schedule({"fade_type": "slow", "fade_duration": 0.5})["fade_duration"] == 0.5
+    assert normalize_schedule({"fade_type": "slow", "fade_duration": 0.1})["fade_duration"] == 0.25
     assert sched["days"] == ["mon", "fri"]
     assert sched["entities"] == ["light.a", "light.b"]
     assert sched["areas"] == ["living_room"]

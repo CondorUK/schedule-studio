@@ -89,7 +89,7 @@ SCHEMA_SMOOTH_FADE = vol.Schema(
         vol.Required("entities"): vol.All(cv.ensure_list, [cv.entity_id]),
         vol.Optional("direction", default=ACTION_ON): vol.In(VALID_ACTIONS),
         vol.Optional("duration_minutes", default=DEFAULT_FADE_DURATION): vol.All(
-            vol.Coerce(int), vol.Range(min=MIN_FADE_DURATION, max=MAX_FADE_DURATION)
+            vol.Coerce(float), vol.Range(min=MIN_FADE_DURATION, max=MAX_FADE_DURATION)
         ),
         vol.Optional("brightness", default=100): vol.All(
             vol.Coerce(int), vol.Range(min=1, max=100)

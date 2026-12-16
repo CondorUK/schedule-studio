@@ -102,6 +102,15 @@ def _clamp_int(value: Any, low: int, high: int, default: int) -> int:
     return max(low, min(high, num))
 
 
+def _clamp_duration(value: Any, low: float, high: float, default: float) -> int | float:
+    try:
+        num = float(value)
+    except TypeError, ValueError:
+        num = float(default)
+    clamped = round(max(low, min(high, num)), 2)
+    return int(clamped) if clamped.is_integer() else clamped
+
+
 def _enum(value: Any, valid: Sequence[str], default: str) -> str:
     val = str(value or default).strip().lower()
     return val if val in valid else default
@@ -230,11 +239,11 @@ def normalize_schedule(raw: Mapping[str, Any]) -> dict[str, Any]:
 
     has_off_time = bool(raw.get("has_off_time", False)) and action == ACTION_ON
     fade_duration = (
-        _clamp_int(
+        _clamp_duration(
             raw.get("fade_duration"), MIN_FADE_DURATION, MAX_FADE_DURATION, DEFAULT_FADE_DURATION
         )
         if fade_type == FADE_SLOW
-        else _clamp_int(raw.get("fade_duration"), 0, MAX_FADE_DURATION, 0)
+        else _clamp_duration(raw.get("fade_duration"), 0, MAX_FADE_DURATION, 0)
     )
 
     normalized: dict[str, Any] = {

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
 import time
 from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -25,7 +26,9 @@ from .const import (
     ACTION_OFF,
     ACTION_ON,
     EVENT_FADE_COMPLETED,
+    FADE_HS_OVERRIDE_TOLERANCE,
     FADE_IGNITION_TIMEOUT_SECONDS,
+    FADE_KELVIN_OVERRIDE_TOLERANCE,
     FADE_OFF_GAMMA,
     FADE_ON_GAMMA,
     FADE_SLOW,
@@ -42,6 +45,73 @@ def _brightness_to_pct(brightness: Any) -> int | None:
     if isinstance(brightness, int | float):
         return max(1, min(100, round(float(brightness) * 100.0 / 255.0)))
     return None
+
+
+def _compute_fade_steps(duration_minutes: float, step_seconds: int) -> tuple[int, float, int]:
+    """Return (total_steps, actual_step_seconds, transition_seconds) for a fade."""
+    total_seconds = max(1.0, float(duration_minutes) * 60.0)
+    step_s = min(float(max(1, step_seconds)), total_seconds)
+    total_steps = max(1, math.ceil(total_seconds / step_s))
+    actual_step_s = total_seconds / total_steps
+    return total_steps, actual_step_s, max(1, round(actual_step_s))
+
+
+def _extract_hs(raw: Any) -> tuple[float, float] | None:
+    if (
+        isinstance(raw, list | tuple)
+        and len(raw) == 2
+        and all(isinstance(v, int | float) for v in raw)
+    ):
+        return (float(raw[0]), float(raw[1]))
+    return None
+
+
+def _hs_shifted(cur_raw: Any, ref_hs: tuple[float, float]) -> bool:
+    cur_hs = _extract_hs(cur_raw)
+    if cur_hs is None:
+        return False
+    hue_diff = abs(cur_hs[0] - ref_hs[0]) % 360.0
+    hue_delta = min(hue_diff, 360.0 - hue_diff)
+    return (
+        hue_delta > FADE_HS_OVERRIDE_TOLERANCE
+        or abs(cur_hs[1] - ref_hs[1]) > FADE_HS_OVERRIDE_TOLERANCE
+    )
+
+
+def _fade_on_color_overridden(state: State, caps: EntityCapabilities, k_lo: int, k_hi: int) -> bool:
+    if not caps.supports_color_temp:
+        return False
+    cur_mode = state.attributes.get("color_mode")
+    if isinstance(cur_mode, str) and cur_mode not in ("", "color_temp", "unknown"):
+        return True
+    cur_k = state.attributes.get("color_temp_kelvin")
+    return isinstance(cur_k, int | float) and (
+        cur_k < k_lo - FADE_KELVIN_OVERRIDE_TOLERANCE
+        or cur_k > k_hi + FADE_KELVIN_OVERRIDE_TOLERANCE
+    )
+
+
+def _fade_off_color_overridden(
+    state: State,
+    start_mode: str | None,
+    start_k: int | None,
+    start_hs: tuple[float, float] | None,
+) -> bool:
+    cur_mode = state.attributes.get("color_mode")
+    if (
+        start_mode
+        and isinstance(cur_mode, str)
+        and cur_mode not in ("", "unknown")
+        and cur_mode != start_mode
+    ):
+        return True
+    if (
+        start_k is not None
+        and isinstance(cur_k := state.attributes.get("color_temp_kelvin"), int | float)
+        and abs(cur_k - start_k) > FADE_KELVIN_OVERRIDE_TOLERANCE
+    ):
+        return True
+    return start_hs is not None and _hs_shifted(state.attributes.get("hs_color"), start_hs)
 
 
 @dataclass
@@ -212,7 +282,7 @@ class FadeEngine:
             return None
 
         fade_type = str(schedule.get("fade_type") or "fast")
-        fade_duration = int(schedule.get("fade_duration", 0))
+        fade_duration = float(schedule.get("fade_duration", 0))
         brightness = int(schedule.get("brightness", 100))
         color_temp = schedule.get("color_temp")
         kelvin = int(color_temp) if color_temp is not None else None
@@ -310,7 +380,7 @@ class FadeEngine:
         *,
         entities: Sequence[str],
         direction: str,
-        duration_minutes: int,
+        duration_minutes: float,
         target_brightness: int = 100,
         target_kelvin: int | None = None,
         include_already_on: bool = True,
@@ -320,7 +390,9 @@ class FadeEngine:
     ) -> asyncio.Task[None] | None:
         """Handle instant targets immediately and launch a background smooth fade for dimmable lights."""
         cfg = settings or {}
-        dur_min = max(MIN_FADE_DURATION, min(MAX_FADE_DURATION, int(duration_minutes)))
+        dur_min = max(
+            float(MIN_FADE_DURATION), min(float(MAX_FADE_DURATION), float(duration_minutes))
+        )
         step_seconds = max(1, int(cfg.get("fade_step_seconds", 6)))
         tolerance = max(1, int(cfg.get("fade_override_tolerance_pct", 15)))
         target_pct = max(1, min(100, int(target_brightness)))
@@ -401,12 +473,21 @@ class FadeEngine:
 
         # direction == ACTION_OFF: record t=0 rescue snapshots BEFORE stepping down
         start_pcts: dict[str, int] = {}
+        start_colors: dict[str, tuple[str | None, int | None, tuple[float, float] | None]] = {}
         for eid, caps in dimmable_caps.items():
             state = self._hass.states.get(eid)
             if state is None or state.state != STATE_ON:
                 continue
             start_pct = _brightness_to_pct(state.attributes.get("brightness")) or 100
             start_pcts[eid] = start_pct
+            raw_mode = state.attributes.get("color_mode")
+            s_mode = (
+                raw_mode if isinstance(raw_mode, str) and raw_mode not in ("", "unknown") else None
+            )
+            raw_k = state.attributes.get("color_temp_kelvin")
+            s_k = int(raw_k) if isinstance(raw_k, int | float) and raw_k > 0 else None
+            s_hs = _extract_hs(state.attributes.get("hs_color"))
+            start_colors[eid] = (s_mode, s_k, s_hs)
             snapshot: dict[str, Any] = {
                 "brightness_pct": start_pct,
                 **extract_color_snapshot(state, caps),
@@ -429,6 +510,7 @@ class FadeEngine:
                 fade=f,
                 dimmable_caps=dimmable_caps,
                 start_pcts=start_pcts,
+                start_colors=start_colors,
                 duration_minutes=dur_min,
                 step_seconds=step_seconds,
                 tolerance=tolerance,
@@ -468,7 +550,7 @@ class FadeEngine:
         dimmable_caps: dict[str, EntityCapabilities],
         off_lamps: set[str],
         glide_start: dict[str, tuple[int, int | None]],
-        duration_minutes: int,
+        duration_minutes: float,
         step_seconds: int,
         tolerance: int,
         target_pct: int,
@@ -496,10 +578,27 @@ class FadeEngine:
                     fade.active_lamps.discard(eid)
                     fade.dropped_lamps.add(eid)
 
-        total_steps = max(1, round(duration_minutes * 60 / step_seconds))
+        total_steps, actual_step_s, transition_s = _compute_fade_steps(
+            duration_minutes, step_seconds
+        )
         expected_prev: dict[str, int] = {eid: 1 for eid in off_lamps}
-        for eid, (start_pct, _start_k) in glide_start.items():
+        expected_prev_prev: dict[str, int] = {eid: 1 for eid in off_lamps}
+        expected_k_prev: dict[str, int] = {}
+        expected_k_prev_prev: dict[str, int] = {}
+        if target_kelvin is not None:
+            for eid in off_lamps:
+                if dimmable_caps[eid].supports_color_temp:
+                    clamped_k = clamp_kelvin(target_kelvin, dimmable_caps[eid])
+                    expected_k_prev[eid] = clamped_k
+                    expected_k_prev_prev[eid] = clamped_k
+        for eid, (start_pct, start_k) in glide_start.items():
             expected_prev[eid] = start_pct
+            expected_prev_prev[eid] = start_pct
+            if target_kelvin is not None and dimmable_caps[eid].supports_color_temp:
+                clamped_k = clamp_kelvin(target_kelvin, dimmable_caps[eid])
+                init_k = start_k if start_k is not None else clamped_k
+                expected_k_prev[eid] = init_k
+                expected_k_prev_prev[eid] = init_k
 
         for i in range(1, total_steps + 1):
             for eid in list(fade.active_lamps):
@@ -513,17 +612,27 @@ class FadeEngine:
                     fade.active_lamps.discard(eid)
                     fade.dropped_lamps.add(eid)
                     continue
-                if (
-                    i > 1
-                    and (cur_pct := _brightness_to_pct(state.attributes.get("brightness")))
-                    is not None
-                    and (
-                        (eid in off_lamps and cur_pct > expected_prev[eid] + tolerance)
+                if i > 1:
+                    cur_pct = _brightness_to_pct(state.attributes.get("brightness"))
+                    brightness_overridden = cur_pct is not None and (
+                        (
+                            eid in off_lamps
+                            and (
+                                cur_pct > expected_prev[eid] + tolerance
+                                or cur_pct < expected_prev_prev[eid] - tolerance
+                            )
+                        )
                         or (eid in glide_start and abs(cur_pct - expected_prev[eid]) > tolerance)
                     )
-                ):
-                    fade.active_lamps.discard(eid)
-                    fade.dropped_lamps.add(eid)
+                    color_overridden = eid in expected_k_prev and _fade_on_color_overridden(
+                        state,
+                        dimmable_caps[eid],
+                        min(expected_k_prev_prev[eid], expected_k_prev[eid]),
+                        max(expected_k_prev_prev[eid], expected_k_prev[eid]),
+                    )
+                    if brightness_overridden or color_overridden:
+                        fade.active_lamps.discard(eid)
+                        fade.dropped_lamps.add(eid)
 
             if not fade.active_lamps:
                 break
@@ -533,6 +642,7 @@ class FadeEngine:
             step_coros = []
             for eid in sorted(fade.active_lamps):
                 caps = dimmable_caps[eid]
+                next_k_cmd: int | None = None
                 if eid in off_lamps:
                     next_pct = max(1, min(100, round(1 + (target_pct - 1) * (frac**FADE_ON_GAMMA))))
                     svc_data: dict[str, Any] = {
@@ -540,9 +650,10 @@ class FadeEngine:
                         "brightness_pct": next_pct,
                     }
                     if caps.supports_transition:
-                        svc_data["transition"] = step_seconds
+                        svc_data["transition"] = transition_s
                     if caps.can_apply_kelvin and target_kelvin is not None:
-                        svc_data["color_temp_kelvin"] = clamp_kelvin(target_kelvin, caps)
+                        next_k_cmd = clamp_kelvin(target_kelvin, caps)
+                        svc_data["color_temp_kelvin"] = next_k_cmd
                 else:
                     start_pct, start_k = glide_start[eid]
                     next_pct = max(1, min(100, round(start_pct + (target_pct - start_pct) * frac)))
@@ -551,7 +662,7 @@ class FadeEngine:
                         "brightness_pct": next_pct,
                     }
                     if caps.supports_transition:
-                        svc_data["transition"] = step_seconds
+                        svc_data["transition"] = transition_s
                     if caps.can_apply_kelvin and target_kelvin is not None:
                         clamped_target = clamp_kelvin(target_kelvin, caps)
                         next_k = (
@@ -559,17 +670,22 @@ class FadeEngine:
                             if start_k is not None
                             else clamped_target
                         )
-                        svc_data["color_temp_kelvin"] = clamp_kelvin(next_k, caps)
+                        next_k_cmd = clamp_kelvin(next_k, caps)
+                        svc_data["color_temp_kelvin"] = next_k_cmd
 
                 step_coros.append(self._async_safe_call("light", "turn_on", svc_data))
+                expected_prev_prev[eid] = expected_prev[eid]
                 expected_prev[eid] = next_pct
+                if next_k_cmd is not None and eid in expected_k_prev:
+                    expected_k_prev_prev[eid] = expected_k_prev[eid]
+                    expected_k_prev[eid] = next_k_cmd
 
             if step_coros:
                 await asyncio.gather(*step_coros)
 
             if i < total_steps:
                 elapsed = time.monotonic() - step_started
-                await self._sleep(max(0.0, step_seconds - elapsed))
+                await self._sleep(max(0.0, actual_step_s - elapsed))
 
     async def _async_run_fade_off(
         self,
@@ -577,11 +693,14 @@ class FadeEngine:
         fade: ActiveFade,
         dimmable_caps: dict[str, EntityCapabilities],
         start_pcts: dict[str, int],
-        duration_minutes: int,
+        start_colors: dict[str, tuple[str | None, int | None, tuple[float, float] | None]],
+        duration_minutes: float,
         step_seconds: int,
         tolerance: int,
     ) -> None:
-        total_steps = max(1, round(duration_minutes * 60 / step_seconds))
+        total_steps, actual_step_s, transition_s = _compute_fade_steps(
+            duration_minutes, step_seconds
+        )
         expected_prev = dict(start_pcts)
 
         for i in range(1, total_steps + 1):
@@ -592,15 +711,15 @@ class FadeEngine:
                     fade.active_lamps.discard(eid)
                     fade.dropped_lamps.add(eid)
                     continue
-                if (
-                    i > 1
-                    and (cur_pct := _brightness_to_pct(state.attributes.get("brightness")))
-                    is not None
-                    and cur_pct > expected_prev[eid] + tolerance
-                ):
-                    fade.active_lamps.discard(eid)
-                    fade.dropped_lamps.add(eid)
-                    await self._rescue.async_clear_lamp(eid)
+                if i > 1:
+                    cur_pct = _brightness_to_pct(state.attributes.get("brightness"))
+                    brightened = cur_pct is not None and cur_pct > expected_prev[eid] + tolerance
+                    s_mode, s_k, s_hs = start_colors.get(eid, (None, None, None))
+                    color_changed = _fade_off_color_overridden(state, s_mode, s_k, s_hs)
+                    if brightened or color_changed:
+                        fade.active_lamps.discard(eid)
+                        fade.dropped_lamps.add(eid)
+                        await self._rescue.async_clear_lamp(eid)
 
             if not fade.active_lamps:
                 break
@@ -614,13 +733,13 @@ class FadeEngine:
                     next_pct = max(1, round(start_pcts[eid] * ((1.0 - frac) ** FADE_OFF_GAMMA)))
                     svc_data: dict[str, Any] = {"entity_id": eid, "brightness_pct": next_pct}
                     if caps.supports_transition:
-                        svc_data["transition"] = step_seconds
+                        svc_data["transition"] = transition_s
                     step_coros.append(self._async_safe_call("light", "turn_on", svc_data))
                     expected_prev[eid] = next_pct
                 if step_coros:
                     await asyncio.gather(*step_coros)
                 elapsed = time.monotonic() - step_started
-                await self._sleep(max(0.0, step_seconds - elapsed))
+                await self._sleep(max(0.0, actual_step_s - elapsed))
             else:
                 # CRITICAL HARDWARE INVARIANT (LIFX UDP bounce guard):
                 # Omit 'transition' on the final 1% -> off light.turn_off call.

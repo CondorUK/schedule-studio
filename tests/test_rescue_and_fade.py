@@ -697,3 +697,207 @@ async def test_color_only_kelvin_no_transition_flag_and_lossless_color_mode_resc
         assert "transition" not in by_eid["light.white_bulb"]
     finally:
         rescue.async_stop()
+
+
+async def test_fade_on_off_lamp_manual_dim_down_override_aborts(hass: HomeAssistant) -> None:
+    calls = _register_mock_services(hass)
+    store = ScheduleStore(hass)
+    await store.async_load()
+    rescue = FadeRescueManager(hass, store)
+
+    hass.states.async_set("light.dimdown", STATE_OFF, {"supported_color_modes": ["brightness"]})
+    step = 0
+
+    async def _sleep(_sec: float) -> None:
+        nonlocal step
+        step += 1
+        # At step 7 of 10 (lamp is ~53% on gamma 1.8), user manually dims lamp down to 10%
+        if step == 7:
+            hass.states.async_set(
+                "light.dimdown",
+                STATE_ON,
+                {"supported_color_modes": ["brightness"], "brightness": round(10 * 255 / 100)},
+            )
+        await asyncio.sleep(0)
+
+    engine = FadeEngine(hass, rescue, ignition_timeout=0.1, sleep_fn=_sleep)
+    task = await engine.async_start_fade(
+        entities=["light.dimdown"],
+        direction="on",
+        duration_minutes=1,
+        target_brightness=100,
+        settings={"fade_step_seconds": 6, "fade_override_tolerance_pct": 15},
+    )
+    assert task is not None
+    await task
+
+    dim_calls = [c for c in calls if c[2].get("entity_id") == "light.dimdown"]
+    # Ignition + 7 steps only (dropped on step 8, MUST NOT execute steps 8..10)
+    assert len(dim_calls) == 8
+
+
+async def test_fade_manual_color_and_kelvin_override_aborts_on_and_off(hass: HomeAssistant) -> None:
+    calls = _register_mock_services(hass)
+    store = ScheduleStore(hass)
+    await store.async_load()
+    rescue = FadeRescueManager(hass, store)
+
+    # 1. Fade ON: +/-40K rounding jitter stays active; >250K shift or HS colour switch aborts
+    hass.states.async_set(
+        "light.k_shift",
+        STATE_OFF,
+        {
+            "supported_color_modes": ["color_temp", "hs"],
+            "min_color_temp_kelvin": 2000,
+            "max_color_temp_kelvin": 6500,
+        },
+    )
+    hass.states.async_set(
+        "light.rgb_switch",
+        STATE_OFF,
+        {
+            "supported_color_modes": ["color_temp", "hs"],
+            "min_color_temp_kelvin": 2000,
+            "max_color_temp_kelvin": 6500,
+        },
+    )
+    step = 0
+
+    async def _on_sleep(_sec: float) -> None:
+        nonlocal step
+        step += 1
+        if step == 1:
+            # Small 40K rounding jitter must NOT false-abort either bulb
+            for eid in ("light.k_shift", "light.rgb_switch"):
+                st = hass.states.get(eid)
+                assert st is not None
+                hass.states.async_set(
+                    eid,
+                    STATE_ON,
+                    {**st.attributes, "color_mode": "color_temp", "color_temp_kelvin": 2740},
+                )
+        elif step == 2:
+            # User changes k_shift to 5000K and switches rgb_switch to red (hs mode)
+            st1 = hass.states.get("light.k_shift")
+            st2 = hass.states.get("light.rgb_switch")
+            assert st1 is not None and st2 is not None
+            hass.states.async_set(
+                "light.k_shift",
+                STATE_ON,
+                {**st1.attributes, "color_mode": "color_temp", "color_temp_kelvin": 5000},
+            )
+            hass.states.async_set(
+                "light.rgb_switch",
+                STATE_ON,
+                {**st2.attributes, "color_mode": "hs", "hs_color": (0.0, 100.0)},
+            )
+        await asyncio.sleep(0)
+
+    engine = FadeEngine(hass, rescue, ignition_timeout=0.1, sleep_fn=_on_sleep)
+    task = await engine.async_start_fade(
+        entities=["light.k_shift", "light.rgb_switch"],
+        direction="on",
+        duration_minutes=1,
+        target_brightness=80,
+        target_kelvin=2700,
+        settings={"fade_step_seconds": 12, "fade_override_tolerance_pct": 15},
+    )
+    assert task is not None
+    await task
+    # 5 steps total: survived step 1 jitter, executed step 2, both dropped on step 3
+    k_calls = [c for c in calls if c[2].get("entity_id") == "light.k_shift"]
+    rgb_calls = [c for c in calls if c[2].get("entity_id") == "light.rgb_switch"]
+    assert len(k_calls) == 3  # ignition + step 1 + step 2
+    assert len(rgb_calls) == 3
+
+    # 2. Fade OFF: manual colour/Kelvin change aborts Fade OFF and clears rescue snapshot
+    calls.clear()
+    hass.states.async_set(
+        "light.off_color",
+        STATE_ON,
+        {
+            "supported_color_modes": ["color_temp", "hs"],
+            "color_mode": "color_temp",
+            "brightness": 200,
+            "color_temp_kelvin": 3000,
+        },
+    )
+    off_step = 0
+
+    async def _off_sleep(_sec: float) -> None:
+        nonlocal off_step
+        off_step += 1
+        if off_step == 1:
+            st = hass.states.get("light.off_color")
+            assert st is not None
+            hass.states.async_set(
+                "light.off_color",
+                STATE_ON,
+                {**st.attributes, "color_mode": "color_temp", "color_temp_kelvin": 5000},
+            )
+        await asyncio.sleep(0)
+
+    engine_off = FadeEngine(hass, rescue, ignition_timeout=0.1, sleep_fn=_off_sleep)
+    t_off = await engine_off.async_start_fade(
+        entities=["light.off_color"],
+        direction="off",
+        duration_minutes=1,
+        settings={"fade_step_seconds": 15, "fade_override_tolerance_pct": 15},
+    )
+    assert t_off is not None
+    await t_off
+    off_calls = [c for c in calls if c[2].get("entity_id") == "light.off_color"]
+    assert len(off_calls) == 1  # step 1 only, no turn_off
+    assert "light.off_color" not in store.rescue_lamps
+
+
+async def test_fade_supports_sub_minute_and_long_durations(hass: HomeAssistant) -> None:
+    calls = _register_mock_services(hass)
+    store = ScheduleStore(hass)
+    await store.async_load()
+    rescue = FadeRescueManager(hass, store)
+
+    slept: list[float] = []
+
+    async def _record_sleep(sec: float) -> None:
+        slept.append(sec)
+        await asyncio.sleep(0)
+
+    engine = FadeEngine(hass, rescue, ignition_timeout=0.1, sleep_fn=_record_sleep)
+
+    # 15 seconds (0.25 min) with 6s step -> 3 steps of 5s each (not clamped to 60s)
+    hass.states.async_set(
+        "light.fast_dim",
+        STATE_ON,
+        {"supported_color_modes": ["brightness"], "brightness": 200},
+    )
+    t_short = await engine.async_start_fade(
+        entities=["light.fast_dim"],
+        direction="off",
+        duration_minutes=0.25,
+        settings={"fade_step_seconds": 6},
+    )
+    assert t_short is not None
+    await t_short
+    short_calls = [c for c in calls if c[2].get("entity_id") == "light.fast_dim"]
+    assert len(short_calls) == 3  # 2 dim steps + final turn_off
+    assert short_calls[-1][1] == "turn_off"
+
+    # 60 minutes with 600s (10m) step -> 6 steps (not clamped to 30m)
+    calls.clear()
+    hass.states.async_set(
+        "light.sunrise_long",
+        STATE_OFF,
+        {"supported_color_modes": ["brightness"]},
+    )
+    t_long = await engine.async_start_fade(
+        entities=["light.sunrise_long"],
+        direction="on",
+        duration_minutes=60,
+        target_brightness=100,
+        settings={"fade_step_seconds": 600},
+    )
+    assert t_long is not None
+    await t_long
+    long_calls = [c for c in calls if c[2].get("entity_id") == "light.sunrise_long"]
+    assert len(long_calls) == 7  # ignition + 6 steps (would be 4 if clamped to 30m)

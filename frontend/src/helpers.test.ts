@@ -9,6 +9,7 @@ import {
   createEmptyDraft,
   describeSkipAction,
   findClampedDevices,
+  formatFadeDuration,
   getSunTimesForDate,
   isDraftDirty,
   kelvinToRgb,
@@ -300,6 +301,24 @@ test("getSunTimesForDate and buildTimelineBars vary sunrise/sunset markers and s
   const monHead = monBars.find((b) => !b.isOvernightTail)!;
   assert.equal(monTail.timeRangeLabel, "00:00 → 06:45");
   assert.equal(monHead.timeRangeLabel, "19:15 → 06:45 (+1d)");
+});
+
+test("formatFadeDuration formats sub-minute seconds and minute durations cleanly", () => {
+  assert.equal(formatFadeDuration(0.25), "15s");
+  assert.equal(formatFadeDuration(0.5), "30s");
+  assert.equal(formatFadeDuration(1), "1 min");
+  assert.equal(formatFadeDuration(60), "60 min");
+
+  const quick = makeSched({
+    id: "q30",
+    days: ["mon"],
+    time: "21:00",
+    resolved_start_time: "21:00",
+    fade_type: "slow",
+    fade_duration: 0.5,
+  });
+  const bars = buildTimelineBars([quick], "mon", "2026-12-07", []);
+  assert.equal(bars[0].timeRangeLabel, "21:00 (30s fade)");
 });
 
 test("THIRD_PARTY_LICENSES.md credits every bundled runtime dependency and manifest requirement", () => {

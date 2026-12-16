@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -92,7 +93,9 @@ def _extract_legs(
 
     is_one_off = bool(schedule.get("is_one_off", False))
     fade_dur = (
-        int(schedule.get("fade_duration", 0)) if schedule.get("fade_type") == FADE_SLOW else 0
+        math.ceil(float(schedule.get("fade_duration", 0)))
+        if schedule.get("fade_type") == FADE_SLOW
+        else 0
     )
     sched_id = str(schedule["id"])
     sched_name = str(schedule.get("name") or sched_id)

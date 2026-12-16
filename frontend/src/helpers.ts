@@ -54,6 +54,13 @@ export function formatHhmm(minutes: number): string {
   return `${h}:${m}`;
 }
 
+export function formatFadeDuration(minutes: number): string {
+  if (minutes > 0 && minutes < 1) {
+    return `${Math.round(minutes * 60)}s`;
+  }
+  return `${minutes} min`;
+}
+
 export function kelvinToRgb(kelvin: number): string {
   const k = Math.max(1500, Math.min(9000, kelvin));
   if (k <= 6500) {
@@ -398,7 +405,7 @@ export function buildTimelineBars(
           isOvernightTail: false,
           hasConflict,
           oneOffLabel,
-          timeRangeLabel: `${formatHhmm(startMin)}${fadeMin > 0 ? ` (${fadeMin}m fade)` : ""}`,
+          timeRangeLabel: `${formatHhmm(startMin)}${fadeMin > 0 ? ` (${formatFadeDuration(fadeMin)} fade)` : ""}`,
         });
       }
     }

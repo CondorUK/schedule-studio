@@ -3,6 +3,7 @@ import { renderDevicePicker } from "./device-picker.ts";
 import {
   WEEKDAYS,
   findClampedDevices,
+  formatFadeDuration,
   isDraftDirty,
   parseHhmm,
   resolveEffectiveKelvinRange,
@@ -497,7 +498,7 @@ export function renderEditorView(
               @click=${() =>
                 cb.onPatchDraft({
                   fade_type: "slow",
-                  fade_duration: Math.max(1, draft.fade_duration || 5),
+                  fade_duration: draft.fade_duration >= 0.25 ? draft.fade_duration : 5,
                 })}
             >
               <ha-icon icon="mdi:chart-bell-curve-cumulative"></ha-icon>
@@ -510,15 +511,37 @@ export function renderEditorView(
                 <div class="ed-field">
                   <div class="ed-inline">
                     <label>Fade Duration</label>
-                    <strong>${draft.fade_duration} min</strong>
+                    <strong>${formatFadeDuration(draft.fade_duration)}</strong>
+                  </div>
+                  <div class="ss-chip-row">
+                    ${(
+                      [
+                        [0.25, "15s"],
+                        [0.5, "30s"],
+                        [5, "5m"],
+                        [15, "15m"],
+                        [60, "60m"],
+                      ] as const
+                    ).map(
+                      ([val, label]) => html`
+                        <button
+                          type="button"
+                          class="ss-chip ${draft.fade_duration === val ? "active amber" : ""}"
+                          ?disabled=${readonly}
+                          @click=${() => cb.onPatchDraft({ fade_duration: val })}
+                        >
+                          <span>${label}</span>
+                        </button>
+                      `,
+                    )}
                   </div>
                   <input
                     class="ss-range"
                     type="range"
                     min="1"
-                    max="30"
+                    max="60"
                     step="1"
-                    .value=${String(draft.fade_duration)}
+                    .value=${String(Math.max(1, Math.round(draft.fade_duration)))}
                     ?disabled=${readonly}
                     @input=${(e: Event) =>
                       cb.onPatchDraft({ fade_duration: Number((e.target as HTMLInputElement).value) })}
