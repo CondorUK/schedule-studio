@@ -29,10 +29,11 @@
 - **Paired On → Off Schedules:** Same-day and overnight-wrap schedules with independent Start and Auto-Off triggers (fixed or sun-based).
 - **Recurring &amp; One-Off Schedules:** Single-row weekday selection (`M T W T F S S`) plus date-pinned **One-Off** schedules that automatically retire to *Deleted Automations* once completed.
 - **1-Tap Skip Next Run (Snooze):** Exact-date skip with confirmation dialog that survives HA restarts, auto-clears after the skipped cycle, and handles mid-cycle paired Auto-Off legs cleanly.
-- **24-Hour Visual Timeline:** 7-day rolling timeline (`today..today+6`) showing overnight split tails, Sunrise/Sunset/Now markers, smooth-fade caps, conflict highlights, and tap-to-edit bars.
-- **Perceptual Smooth Fade Engine:**
+- **24-Hour Visual Timeline:** 7-day rolling timeline (`today..today+6`) with a dynamic 24-hour Sky Ribbon, per-day Sunrise/Sunset &amp; Now markers, overnight split tails, smooth-fade caps, conflict highlights, and tap-to-edit bars.
+- **Unified Fade Control &amp; Perceptual Smooth Fade Engine:**
+  - Single **Fade** control per schedule leg: **Instant** (configurable `0s / 1s / 2s` hardware transition in Settings) or perceptual **Smooth Fade** (`15s–60 min` via quick presets or slider).
   - Gamma-curved Fade ON (`1.8`) and Fade OFF (`1.6`), plus smooth brightness/Kelvin glide for already-on lamps.
-  - Concurrent per-step dispatch with drift compensation, manual-override detection, and per-lamp fade hand-off so overlapping fades never fight.
+  - Concurrent per-step dispatch with drift compensation, manual brightness (up or down) and colour/Kelvin override detection, and per-lamp fade hand-off so overlapping fades never fight.
   - Full capability routing across `color_temp`, `rgbww`, `rgbw`, `rgb`, `hs`, `xy`, `white`, `brightness`, `onoff` lights, and `switch.*` smart plugs.
   - Respects `LightEntityFeature.TRANSITION` and omits `transition` on the final fade-off `light.turn_off` step (LIFX UDP bounce guard).
 - **Lossless Fade-Out Brightness Rescue:** Snapshots each lamp's `t = 0` pre-fade brightness and exact active colour mode (`color_temp_kelvin`, `rgbww_color`, `rgbw_color`, `rgb_color`, `xy_color`, `hs_color`, or `white`) before fading down, restoring it on the next bare turn-on after a configurable off-dwell guard (default `5s`).
