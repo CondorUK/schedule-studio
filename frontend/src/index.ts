@@ -507,37 +507,74 @@ export class ScheduleStudioCard extends LitElement {
 
     return html`
       <ha-card>
+        <div class="ss-accent-bar" aria-hidden="true"></div>
         <div class="ss-header">
           <div class="ss-title">
-            <ha-icon icon="mdi:calendar-clock"></ha-icon>
+            <svg class="ss-brand-mark" viewBox="0 0 64 64" width="30" height="30" aria-hidden="true">
+              <defs>
+                <linearGradient id="ss-arc" x1="0%" y1="50%" x2="100%" y2="50%">
+                  <stop offset="0%" stop-color="#ff8c24" />
+                  <stop offset="50%" stop-color="#ffe6a3" />
+                  <stop offset="100%" stop-color="#38bdf8" />
+                </linearGradient>
+                <linearGradient id="ss-bulb" x1="50%" y1="0%" x2="50%" y2="100%">
+                  <stop offset="0%" stop-color="#fff4c4" />
+                  <stop offset="100%" stop-color="#ff9f2e" />
+                </linearGradient>
+              </defs>
+              <rect width="64" height="64" rx="15" fill="#131c2e" />
+              <path
+                d="M17.5 47 A21 21 0 1 1 46.5 47"
+                fill="none"
+                stroke="url(#ss-arc)"
+                stroke-width="3.6"
+                stroke-linecap="round"
+              />
+              <path
+                d="M32 17 C24.5 17 20 22.3 20 28.8 C20 33.4 22.8 36.6 25 39.2 C26.2 40.6 26.6 42.2 26.8 44 H37.2 C37.4 42.2 37.8 40.6 39 39.2 C41.2 36.6 44 33.4 44 28.8 C44 22.3 39.5 17 32 17 Z"
+                fill="url(#ss-bulb)"
+              />
+              <path
+                d="M32 23 V31 L37.5 34"
+                fill="none"
+                stroke="#131c2e"
+                stroke-width="3"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+              <rect x="27.2" y="46.4" width="9.6" height="3.2" rx="1.6" fill="#cbd5e1" />
+              <rect x="29" y="51" width="6" height="2.6" rx="1.3" fill="#94a3b8" />
+            </svg>
             <span>${this.config.title || "Schedule Studio"}</span>
           </div>
         </div>
 
-        <div class="ss-tabs" role="tablist">
-          ${tabs.map(
-            (t) => html`
-              <button
-                type="button"
-                role="tab"
-                aria-selected=${this._tab === t.id}
-                class="ss-tab ${this._tab === t.id ? "active" : ""}"
-                @click=${() => {
-                  if (t.id === "editor" && !this._draft && st) {
-                    this._draft = createEmptyDraft(st.settings, st.sun_times.date);
-                    this._editingSavedId = null;
-                  }
-                  if (t.id === "settings" && st) {
-                    this._settingsDraft = structuredClone(st.settings);
-                  }
-                  this._tab = t.id;
-                }}
-              >
-                <ha-icon icon=${t.icon}></ha-icon>
-                <span>${t.label}</span>
-              </button>
-            `,
-          )}
+        <div class="ss-tabs-wrap">
+          <div class="ss-tabs" role="tablist">
+            ${tabs.map(
+              (t) => html`
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected=${this._tab === t.id}
+                  class="ss-tab ${this._tab === t.id ? "active" : ""}"
+                  @click=${() => {
+                    if (t.id === "editor" && !this._draft && st) {
+                      this._draft = createEmptyDraft(st.settings, st.sun_times.date);
+                      this._editingSavedId = null;
+                    }
+                    if (t.id === "settings" && st) {
+                      this._settingsDraft = structuredClone(st.settings);
+                    }
+                    this._tab = t.id;
+                  }}
+                >
+                  <ha-icon icon=${t.icon}></ha-icon>
+                  <span>${t.label}</span>
+                </button>
+              `,
+            )}
+          </div>
         </div>
 
         ${st ? this._renderHeaderBanners(st) : nothing}

@@ -89,7 +89,7 @@ export function renderSchedulesView(
       : buckets.map(
           (bucket) => html`
             <div class="sc-bucket">
-              <div class="sc-bucket-hdr">
+              <div class="sc-bucket-hdr ${bucket.key}">
                 <ha-icon icon=${bucket.icon}></ha-icon>
                 <span>${bucket.label}</span>
               </div>
@@ -97,11 +97,9 @@ export function renderSchedulesView(
                 ${bucket.items.map((sched) => {
                   const rgb =
                     sched.action === "off"
-                      ? "144, 164, 174"
+                      ? "129, 140, 248"
                       : kelvinToRgb(sched.color_temp || 3000);
-                  const badgeStyle = sched.enabled
-                    ? `background: rgba(${rgb}, 0.24); border-color: rgba(${rgb}, 0.65);`
-                    : "";
+                  const rowStyle = sched.enabled ? `--row-rgb: ${rgb};` : "";
                   const icon =
                     sched.action === "off"
                       ? "mdi:lightbulb-off-outline"
@@ -110,10 +108,9 @@ export function renderSchedulesView(
                         : "mdi:lightbulb-on-outline";
                   const canSkip = sched.enabled && !sched.is_one_off;
                   return html`
-                    <div class="sc-row ${sched.enabled ? "" : "disabled"}">
+                    <div class="sc-row ${sched.enabled ? "enabled" : "disabled"}" style=${rowStyle}>
                       <button
                         class="sc-icon-btn"
-                        style=${badgeStyle}
                         title=${sched.enabled ? "Disable schedule" : "Enable schedule"}
                         aria-label=${`${sched.enabled ? "Disable" : "Enable"} ${sched.name}`}
                         @click=${(e: Event) => {

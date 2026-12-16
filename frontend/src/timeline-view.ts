@@ -31,6 +31,10 @@ export function renderTimelineView(
   const sunrisePct = sunriseMin !== null ? (sunriseMin / 1440) * 100 : null;
   const sunsetPct = sunsetMin !== null ? (sunsetMin / 1440) * 100 : null;
 
+  const skyRise = sunrisePct ?? 29;
+  const skySet = sunsetPct ?? 75;
+  const skyRibbonStyle = `background: linear-gradient(90deg, #1e1b4b 0%, #312e81 ${Math.max(0, skyRise - 6).toFixed(1)}%, #fb923c ${skyRise.toFixed(1)}%, #38bdf8 ${Math.min(skySet - 4, skyRise + 9).toFixed(1)}%, #38bdf8 ${Math.max(skyRise + 4, skySet - 9).toFixed(1)}%, #f97316 ${skySet.toFixed(1)}%, #312e81 ${Math.min(100, skySet + 6).toFixed(1)}%, #1e1b4b 100%);`;
+
   const now = new Date();
   const nowPct = currentDayInfo?.isToday
     ? ((now.getHours() * 60 + now.getMinutes()) / 1440) * 100
@@ -52,12 +56,15 @@ export function renderTimelineView(
     </div>
 
     <div class="tl-legend">
-      <span>Sunrise ${daySun.sunrise}</span>
-      <span>Sunset ${daySun.sunset}</span>
-      ${nowPct !== null ? html`<span>Red line = Now</span>` : nothing}
+      <span class="tl-legend-item"><i class="tl-dot sunrise"></i>Sunrise ${daySun.sunrise}</span>
+      <span class="tl-legend-item"><i class="tl-dot sunset"></i>Sunset ${daySun.sunset}</span>
+      ${nowPct !== null
+        ? html`<span class="tl-legend-item"><i class="tl-dot now"></i>Now</span>`
+        : nothing}
     </div>
 
     <div class="tl-board">
+      <div class="tl-sky-ribbon" style=${skyRibbonStyle} aria-hidden="true"></div>
       <div class="tl-ruler">
         <span>00:00</span>
         <span>06:00</span>
@@ -67,10 +74,10 @@ export function renderTimelineView(
       </div>
 
       ${sunrisePct !== null
-        ? html`<div class="tl-marker" style="left:${sunrisePct}%" title="Sunrise ${daySun.sunrise}"></div>`
+        ? html`<div class="tl-marker sunrise" style="left:${sunrisePct}%" title="Sunrise ${daySun.sunrise}"></div>`
         : nothing}
       ${sunsetPct !== null
-        ? html`<div class="tl-marker" style="left:${sunsetPct}%" title="Sunset ${daySun.sunset}"></div>`
+        ? html`<div class="tl-marker sunset" style="left:${sunsetPct}%" title="Sunset ${daySun.sunset}"></div>`
         : nothing}
       ${nowPct !== null
         ? html`<div class="tl-marker now" style="left:${nowPct}%" title="Now"></div>`
@@ -83,9 +90,9 @@ export function renderTimelineView(
               ${bars.map((bar) => {
                 const rgb =
                   bar.schedule.action === "off"
-                    ? "144, 164, 174"
+                    ? "129, 140, 248"
                     : kelvinToRgb(bar.schedule.color_temp || 3000);
-                const barStyle = `left:${bar.leftPct}%; width:${bar.widthPct}%; background:rgba(${rgb}, 0.28); border-color:rgba(${rgb}, 0.72);`;
+                const barStyle = `left:${bar.leftPct}%; width:${bar.widthPct}%; background:rgba(${rgb}, 0.36); border-color:rgba(${rgb}, 0.85); box-shadow: 0 0 8px rgba(${rgb}, 0.22);`;
                 return html`
                   <div class="tl-lane">
                     <div class="tl-lane-hdr">
