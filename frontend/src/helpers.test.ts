@@ -13,11 +13,13 @@ import {
   getEffectiveFadeDuration,
   getSunTimesForDate,
   isDraftDirty,
+  isSettingsDirty,
   kelvinToRgb,
   parseHhmm,
   patchFadeDuration,
   resolveEffectiveKelvinRange,
   serializeScheduleForUpsert,
+  validateDraft,
 } from "./helpers.ts";
 import type { ConflictItem, DeviceItem, ScheduleItem, StudioSettings } from "./types.ts";
 
@@ -329,6 +331,35 @@ test("formatFadeDuration formats sub-minute seconds and minute durations cleanly
   });
   const bars = buildTimelineBars([quick], "mon", "2026-12-07", []);
   assert.equal(bars[0].timeRangeLabel, "21:00 (30s fade)");
+});
+
+test("validateDraft catches missing name, days, and devices and isSettingsDirty ignores hidden_entities", () => {
+  const empty = makeSched({ id: "", name: "  ", days: [], entities: [] });
+  const issues = validateDraft(empty);
+  assert.deepEqual(
+    issues.map((i) => i.field),
+    ["name", "days", "entities"],
+  );
+
+  // One-Off schedules do not require recurring days
+  const oneOff = makeSched({ id: "", name: "Movie", is_one_off: true, days: [], entities: ["light.a"] });
+  assert.deepEqual(validateDraft(oneOff), []);
+
+  assert.equal(
+    isSettingsDirty({ ...SETTINGS, hidden_entities: ["light.x"] }, SETTINGS),
+    false,
+  );
+  assert.equal(
+    isSettingsDirty({ ...SETTINGS, default_transition: 2 }, SETTINGS),
+    true,
+  );
+  assert.equal(
+    isSettingsDirty(
+      { ...SETTINGS, presets: { ...SETTINGS.presets, cosy: 2200 } },
+      SETTINGS,
+    ),
+    true,
+  );
 });
 
 test("THIRD_PARTY_LICENSES.md credits every bundled runtime dependency and manifest requirement", () => {

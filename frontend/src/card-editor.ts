@@ -41,10 +41,43 @@ export class ScheduleStudioCardEditor extends LitElement {
     .check {
       display: flex;
       align-items: center;
-      gap: 8px;
+      justify-content: space-between;
+      gap: 10px;
       font-size: 0.88rem;
       color: var(--primary-text-color);
       cursor: pointer;
+    }
+    .switch {
+      -webkit-appearance: none;
+      appearance: none;
+      position: relative;
+      width: 42px;
+      height: 24px;
+      margin: 0;
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--secondary-text-color) 28%, transparent);
+      border: 0;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background 0.18s ease;
+    }
+    .switch::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      background: #ffffff;
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+      transition: transform 0.2s cubic-bezier(0.34, 1.35, 0.64, 1);
+    }
+    .switch:checked {
+      background: linear-gradient(135deg, #38bdf8 0%, #0284c7 100%);
+    }
+    .switch:checked::after {
+      transform: translateX(18px);
     }
   `;
 
@@ -91,21 +124,23 @@ export class ScheduleStudioCardEditor extends LitElement {
           </select>
         </div>
         <label class="check">
+          <span>Hide Settings tab</span>
           <input
             type="checkbox"
+            class="switch"
             .checked=${Boolean(this.config.hide_settings)}
             @change=${(e: Event) =>
               this._update({ hide_settings: (e.target as HTMLInputElement).checked })}
           />
-          <span>Hide Settings tab</span>
         </label>
         <label class="check">
+          <span>Compact spacing</span>
           <input
             type="checkbox"
+            class="switch"
             .checked=${Boolean(this.config.compact)}
             @change=${(e: Event) => this._update({ compact: (e.target as HTMLInputElement).checked })}
           />
-          <span>Compact spacing</span>
         </label>
       </div>
     `;

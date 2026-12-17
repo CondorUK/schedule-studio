@@ -79,6 +79,9 @@ export const studioStyles = css`
   .ss-tabs-wrap {
     padding: 0 var(--ss-pad) 12px;
   }
+  :host([panel-mode]) .ss-tabs-wrap {
+    padding-top: 12px;
+  }
   .ss-tabs {
     display: flex;
     gap: 4px;
@@ -756,16 +759,18 @@ export const studioStyles = css`
     bottom: 0;
     width: 1px;
     border-left: 1px dashed rgba(var(--ss-amber-rgb), 0.75);
+    opacity: 0.45;
     pointer-events: none;
   }
   .tl-marker.sunrise {
-    border-left-color: rgba(251, 146, 60, 0.8);
+    border-left-color: rgba(251, 146, 60, 0.85);
   }
   .tl-marker.sunset {
-    border-left-color: rgba(249, 115, 22, 0.8);
+    border-left-color: rgba(249, 115, 22, 0.85);
   }
   .tl-marker.now {
     border-left: 2px solid rgb(var(--ss-red-rgb));
+    opacity: 0.65;
   }
   .tl-lanes {
     display: flex;
@@ -787,6 +792,11 @@ export const studioStyles = css`
     font-size: 0.8rem;
     font-variant-numeric: tabular-nums;
   }
+  .tl-lane-hdr > span {
+    background: color-mix(in srgb, var(--ss-surface-soft) 88%, transparent);
+    padding: 0 4px;
+    border-radius: 5px;
+  }
   .tl-track {
     position: relative;
     height: 24px;
@@ -804,6 +814,7 @@ export const studioStyles = css`
     background: rgba(var(--ss-primary-rgb), 0.24);
     cursor: pointer;
     padding: 0;
+    overflow: hidden;
     transition: filter 0.14s;
   }
   .tl-bar:hover {
@@ -1250,6 +1261,90 @@ export const studioStyles = css`
     gap: 12px;
     padding: 4px 0;
     cursor: pointer;
+  }
+
+  .ed-input.invalid {
+    border-color: rgb(var(--ss-red-rgb));
+    box-shadow: 0 0 0 3px rgba(var(--ss-red-rgb), 0.15);
+  }
+  .ed-card.invalid {
+    border-color: rgba(var(--ss-red-rgb), 0.65);
+    box-shadow: 0 0 0 2px rgba(var(--ss-red-rgb), 0.12);
+  }
+  .ed-validation-msg {
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: rgb(var(--ss-red-rgb));
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .ed-validation-msg ha-icon {
+    --mdc-icon-size: 16px;
+  }
+  .ed-dimmed {
+    opacity: 0.52;
+    transition: opacity 0.16s ease;
+  }
+  .ed-onoff-note {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 11px;
+    border-radius: 10px;
+    background: rgba(var(--ss-primary-rgb), 0.1);
+    color: var(--secondary-text-color);
+    font-size: 0.78rem;
+    line-height: 1.35;
+  }
+  .ed-onoff-note ha-icon {
+    --mdc-icon-size: 16px;
+    color: rgb(var(--ss-primary-rgb));
+    flex-shrink: 0;
+  }
+
+  /* Floating Toast */
+  .ss-toast-wrap {
+    position: fixed;
+    left: 50%;
+    bottom: 20px;
+    transform: translateX(-50%);
+    z-index: 1001;
+    width: max-content;
+    max-width: calc(100vw - 24px);
+    pointer-events: none;
+  }
+  .ss-toast {
+    pointer-events: auto;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 14px;
+    border-radius: 999px;
+    background: var(--card-background-color);
+    color: var(--primary-text-color);
+    border: 1px solid var(--ss-border);
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.28);
+    font-size: 0.84rem;
+    font-weight: 500;
+  }
+  .ss-toast.error {
+    border-color: rgba(var(--ss-red-rgb), 0.6);
+    background: color-mix(in srgb, rgb(var(--ss-red-rgb)) 14%, var(--card-background-color));
+  }
+  .ss-toast ha-icon {
+    --mdc-icon-size: 18px;
+    flex-shrink: 0;
+    color: rgb(var(--ss-primary-rgb));
+  }
+  .ss-toast.error ha-icon {
+    color: rgb(var(--ss-red-rgb));
+  }
+  .ss-toast-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
   }
 
   /* Modal */

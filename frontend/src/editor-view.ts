@@ -11,6 +11,7 @@ import {
   parseHhmm,
   patchFadeDuration,
   resolveEffectiveKelvinRange,
+  validateDraft,
 } from "./helpers.ts";
 import type { ScheduleItem, StudioState, TriggerType, WeekdayKey } from "./types.ts";
 
@@ -250,10 +251,19 @@ export function renderEditorView(
   saved: ScheduleItem | null,
   deviceSearch: string,
   cb: EditorCallbacks,
+  ui: { busy?: boolean; showValidation?: boolean } = {},
 ): TemplateResult {
   const readonly = !state.permissions.can_edit;
+  const busy = Boolean(ui.busy);
+  const showValidation = Boolean(ui.showValidation);
   const dirty = isDraftDirty(draft, saved);
   const isExisting = Boolean(saved && draft.id);
+  const issues = validateDraft(draft);
+  const missingFields = new Set(showValidation ? issues.map((i) => i.field) : []);
+  const selectedKnown = state.devices.devices.filter((d) => draft.entities.includes(d.entity_id));
+  const isAllOnOffOnly =
+    selectedKnown.length > 0 &&
+    selectedKnown.every((d) => d.domain === "switch" || !d.is_dimmable);
   const glowRgb =
     draft.action === "off" ? "129, 140, 248" : kelvinToRgb(draft.color_temp || 3000);
   const effectiveFade = getEffectiveFadeDuration(draft);
@@ -304,11 +314,12 @@ export function renderEditorView(
             <label for="ss-name">Schedule Name</label>
             <input
               id="ss-name"
-              class="ed-input"
+              class="ed-input ${missingFields.has("name") ? "invalid" : ""}"
               type="text"
               placeholder="e.g. Evening On — Living Room"
               .value=${draft.name}
               ?disabled=${readonly}
+              aria-invalid=${missingFields.has("name")}
               @input=${(e: Event) => cb.onPatchDraft({ name: (e.target as HTMLInputElement).value })}
             />
           </div>
@@ -340,7 +351,7 @@ export function renderEditorView(
                   <button
                     type="button"
                     class="ss-btn tonal sm"
-                    ?disabled=${dirty}
+                    ?disabled=${dirty || busy}
                     title=${dirty ? "Save changes to preview" : "Run Start leg now"}
                     @click=${() => cb.onPreview(draft.id, "start")}
                   >
@@ -352,7 +363,7 @@ export function renderEditorView(
                         <button
                           type="button"
                           class="ss-btn sm"
-                          ?disabled=${dirty}
+                          ?disabled=${dirty || busy}
                           title=${dirty ? "Save changes to preview" : "Run Auto-Off leg now"}
                           @click=${() => cb.onPreview(draft.id, "off")}
                         >
@@ -364,6 +375,7 @@ export function renderEditorView(
                   <button
                     type="button"
                     class="ss-btn ghost sm"
+                    ?disabled=${busy}
                     @click=${() => cb.onDuplicate(draft.id)}
                   >
                     <ha-icon icon="mdi:content-copy"></ha-icon>
@@ -373,6 +385,7 @@ export function renderEditorView(
                     type="button"
                     class="ss-btn danger sm"
                     style="margin-left:auto;"
+                    ?disabled=${busy}
                     @click=${() => cb.onDelete(draft.id)}
                   >
                     <ha-icon icon="mdi:delete-outline"></ha-icon>
@@ -435,8 +448,13 @@ export function renderEditorView(
                 </div>
               `
             : html`
-                <div class="ed-field">
-                  <label>Days</label>
+                <div id="ss-days-field" class="ed-field">
+                  <label>
+                    Days
+                    ${missingFields.has("days")
+                      ? html`<span style="color:rgb(var(--ss-red-rgb));font-weight:600;"> · Pick at least 1</span>`
+                      : nothing}
+                  </label>
                   <div class="ed-days">
                     ${WEEKDAYS.map(
                       (w) => html`
@@ -523,10 +541,22 @@ export function renderEditorView(
             <span>Lighting &amp; Fade</span>
           </div>
 
+          ${isAllOnOffOnly
+            ? html`
+                <div class="ed-onoff-note">
+                  <ha-icon icon="mdi:information-outline"></ha-icon>
+                  <span>
+                    Selected devices are on/off only — fade, brightness, and colour temperature won't apply.
+                  </span>
+                </div>
+              `
+            : nothing}
+
           ${(() => {
             const sliderVal = effectiveFade <= 0 ? 0 : Math.max(1, Math.round(effectiveFade));
+            const fadePct = Math.min(100, Math.max(0, (sliderVal / 60) * 100));
             return html`
-              <div class="ed-field">
+              <div class="ed-field ${isAllOnOffOnly ? "ed-dimmed" : ""}">
                 <div class="ed-inline">
                   <label>Fade</label>
                   <strong class="ss-tabular">${fadeDisplay}</strong>
@@ -561,6 +591,7 @@ export function renderEditorView(
                   max="60"
                   step="1"
                   .value=${String(sliderVal)}
+                  style="background:linear-gradient(90deg, rgb(var(--ss-primary-rgb)) ${fadePct}%, var(--ss-track) ${fadePct}%);"
                   ?disabled=${readonly}
                   @input=${(e: Event) =>
                     cb.onPatchDraft(patchFadeDuration(Number((e.target as HTMLInputElement).value)))}
@@ -571,7 +602,7 @@ export function renderEditorView(
 
           ${draft.action === "on"
             ? html`
-                <div class="ed-field">
+                <div class="ed-field ${isAllOnOffOnly ? "ed-dimmed" : ""}">
                   <div class="ed-inline">
                     <label>Target Brightness</label>
                     <strong class="ss-tabular">${draft.brightness}%</strong>
@@ -622,7 +653,7 @@ export function renderEditorView(
                     state.devices.devices,
                   );
                   return html`
-                    <div class="ed-field">
+                    <div class="ed-field ${isAllOnOffOnly ? "ed-dimmed" : ""}">
                       <div class="ed-inline">
                         <label>
                           Colour Temperature
@@ -718,43 +749,65 @@ export function renderEditorView(
             <div class="ed-preview-kicker">Live Schedule Preview</div>
             <div class="ed-preview-spec">
               ${draft.action === "off"
-                ? `Turn Off · ${fadeDisplay}`
-                : `${draft.brightness}% · ${draft.color_temp} K · ${fadeDisplay}`}
+                ? isAllOnOffOnly
+                  ? "Turn Off · On/Off only"
+                  : `Turn Off · ${fadeDisplay}`
+                : isAllOnOffOnly
+                  ? "Turn On · On/Off only"
+                  : `${draft.brightness}% · ${draft.color_temp} K · ${fadeDisplay}`}
             </div>
             <div class="ed-preview-sub">${formatDraftSummary(draft)}</div>
           </div>
         </div>
 
-        ${renderDevicePicker(state, draft.entities, deviceSearch, readonly, {
-          onSearch: cb.onDeviceSearch,
-          onToggleEntity: (eid) => {
-            const exists = draft.entities.includes(eid);
-            cb.onPatchDraft({
-              entities: exists
-                ? draft.entities.filter((x) => x !== eid)
-                : [...draft.entities, eid],
-            });
+        ${renderDevicePicker(
+          state,
+          draft.entities,
+          deviceSearch,
+          readonly,
+          {
+            onSearch: cb.onDeviceSearch,
+            onToggleEntity: (eid) => {
+              const exists = draft.entities.includes(eid);
+              cb.onPatchDraft({
+                entities: exists
+                  ? draft.entities.filter((x) => x !== eid)
+                  : [...draft.entities, eid],
+              });
+            },
+            onSetEntities: (entities) => cb.onPatchDraft({ entities }),
           },
-          onSetEntities: (entities) => cb.onPatchDraft({ entities }),
-        })}
+          missingFields.has("entities"),
+        )}
       </div>
     </div>
 
     <div class="ed-actions">
-      <span class="sc-meta">
-        ${dirty
-          ? "Unsaved changes"
-          : isExisting
-            ? draft.name || "Editing schedule"
-            : "New schedule"}
-      </span>
+      ${showValidation && issues.length > 0
+        ? html`
+            <span class="ed-validation-msg" role="alert">
+              <ha-icon icon="mdi:alert-circle-outline"></ha-icon>
+              <span>${issues.map((i) => i.message).join(" · ")}</span>
+            </span>
+          `
+        : html`
+            <span class="sc-meta">
+              ${dirty
+                ? "Unsaved changes"
+                : isExisting
+                  ? draft.name || "Editing schedule"
+                  : "New schedule"}
+            </span>
+          `}
       <div class="ed-actions-btns">
-        <button type="button" class="ss-btn" @click=${cb.onCancel}>Cancel</button>
+        <button type="button" class="ss-btn" ?disabled=${busy} @click=${cb.onCancel}>Cancel</button>
         ${!readonly
           ? html`
-              <button type="button" class="ss-btn primary" @click=${cb.onSave}>
+              <button type="button" class="ss-btn primary" ?disabled=${busy} @click=${cb.onSave}>
                 <ha-icon icon="mdi:content-save-outline"></ha-icon>
-                <span>${isExisting ? "Save Changes" : "Create Schedule"}</span>
+                <span>
+                  ${busy ? "Saving…" : isExisting ? "Save Changes" : "Create Schedule"}
+                </span>
               </button>
             `
           : nothing}

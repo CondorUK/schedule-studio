@@ -509,6 +509,49 @@ export function isDraftDirty(draft: ScheduleItem, saved: ScheduleItem | null): b
   return false;
 }
 
+export interface DraftValidationIssue {
+  field: "name" | "days" | "entities";
+  message: string;
+}
+
+export function validateDraft(draft: ScheduleItem): DraftValidationIssue[] {
+  const issues: DraftValidationIssue[] = [];
+  if (!draft.name.trim()) {
+    issues.push({ field: "name", message: "Enter a schedule name" });
+  }
+  if (!draft.is_one_off && draft.days.length === 0) {
+    issues.push({ field: "days", message: "Pick at least 1 day" });
+  }
+  if (draft.entities.length === 0) {
+    issues.push({ field: "entities", message: "Select at least 1 device" });
+  }
+  return issues;
+}
+
+const COMPARED_SETTINGS_FIELDS: readonly (keyof StudioSettings)[] = [
+  "buckets",
+  "presets",
+  "default_transition",
+  "enable_sun_triggers",
+  "include_all_switches",
+  "fade_rescue_enabled",
+  "fade_step_seconds",
+  "fade_override_tolerance_pct",
+  "rescue_off_dwell_seconds",
+  "kelvin_range_override",
+  "kelvin_min",
+  "kelvin_max",
+];
+
+export function isSettingsDirty(draft: StudioSettings, saved: StudioSettings): boolean {
+  for (const field of COMPARED_SETTINGS_FIELDS) {
+    if (JSON.stringify(draft[field] ?? null) !== JSON.stringify(saved[field] ?? null)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function serializeScheduleForUpsert(draft: ScheduleItem): Record<string, unknown> {
   const {
     skip_date: _skipDate,

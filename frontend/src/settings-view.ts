@@ -1,5 +1,5 @@
 import { html, nothing, type TemplateResult } from "lit";
-import { kelvinToRgb, resolveEffectiveKelvinRange } from "./helpers.ts";
+import { isSettingsDirty, kelvinToRgb, resolveEffectiveKelvinRange } from "./helpers.ts";
 import type { RescueLampSnapshot, StudioSettings, StudioState } from "./types.ts";
 
 export interface SettingsCallbacks {
@@ -7,6 +7,7 @@ export interface SettingsCallbacks {
   onPatchBucket: (key: keyof StudioSettings["buckets"], val: string) => void;
   onPatchPreset: (key: keyof StudioSettings["presets"], val: number) => void;
   onSaveSettings: () => void;
+  onResetSettings: () => void;
   onHideEntity: (entityId: string) => void;
   onUnhideEntity: (entityId: string) => void;
   onClearRescue: (entityId?: string) => void;
@@ -42,8 +43,11 @@ export function renderSettingsView(
   state: StudioState,
   draft: StudioSettings,
   cb: SettingsCallbacks,
+  ui: { busy?: boolean } = {},
 ): TemplateResult {
   const readonly = !state.permissions.can_admin_actions;
+  const busy = Boolean(ui.busy);
+  const dirty = isSettingsDirty(draft, state.settings);
   const rescueEntries = Object.entries(state.rescue_lamps);
 
   const handleFileImport = (e: Event) => {
@@ -340,17 +344,6 @@ export function renderSettingsView(
               cb.onPatchSettings({ fade_rescue_enabled: (e.target as HTMLInputElement).checked })}
           />
         </label>
-
-        ${!readonly
-          ? html`
-              <div style="display:flex; justify-content:flex-end;">
-                <button type="button" class="ss-btn primary" @click=${cb.onSaveSettings}>
-                  <ha-icon icon="mdi:content-save-outline"></ha-icon>
-                  <span>Save Settings</span>
-                </button>
-              </div>
-            `
-          : nothing}
       </div>
 
       <!-- Hidden Devices Opt-Out -->
@@ -498,5 +491,38 @@ export function renderSettingsView(
           `
         : nothing}
     </div>
+
+    ${!readonly
+      ? html`
+          <div class="ed-actions">
+            <span class="sc-meta">
+              ${dirty ? "Unsaved settings changes" : "All settings saved"}
+            </span>
+            <div class="ed-actions-btns">
+              ${dirty
+                ? html`
+                    <button
+                      type="button"
+                      class="ss-btn"
+                      ?disabled=${busy}
+                      @click=${cb.onResetSettings}
+                    >
+                      Reset
+                    </button>
+                  `
+                : nothing}
+              <button
+                type="button"
+                class="ss-btn primary"
+                ?disabled=${!dirty || busy}
+                @click=${cb.onSaveSettings}
+              >
+                <ha-icon icon="mdi:content-save-outline"></ha-icon>
+                <span>${busy ? "Saving…" : "Save Settings"}</span>
+              </button>
+            </div>
+          </div>
+        `
+      : nothing}
   `;
 }

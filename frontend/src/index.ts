@@ -5,7 +5,10 @@ import { renderEditorView } from "./editor-view.ts";
 import {
   createEmptyDraft,
   describeSkipAction,
+  isDraftDirty,
+  isSettingsDirty,
   serializeScheduleForUpsert,
+  validateDraft,
   weekdayFromIso,
 } from "./helpers.ts";
 import { renderSchedulesView } from "./schedules-view.ts";
@@ -31,6 +34,7 @@ export class ScheduleStudioCard extends LitElement {
     type: "custom:schedule-studio-card",
   };
   @property({ type: Boolean, reflect: true }) public compact = false;
+  @property({ type: Boolean, reflect: true, attribute: "panel-mode" }) public panelMode = false;
 
   @state() private _studio: StudioState | null = null;
   @state() private _tab: StudioTab = "schedules";
@@ -42,25 +46,46 @@ export class ScheduleStudioCard extends LitElement {
   @state() private _deletedOpen = false;
   @state() private _logOpen = false;
   @state() private _conflictsOpen = false;
-  @state() private _toast: { kind: "error" | "info"; text: string } | null = null;
+  @state() private _busy = false;
+  @state() private _editorValidation = false;
+  @state() private _toast: {
+    kind: "error" | "info";
+    text: string;
+    actionLabel?: string;
+    onAction?: () => void;
+  } | null = null;
   @state() private _skipModal: ScheduleItem | null = null;
   @state() private _previewModal: { scheduleId: string; leg: "start" | "off" } | null = null;
   @state() private _importModal: Record<string, unknown> | null = null;
   @state() private _purgeModal: { id?: string; name?: string; count: number } | null = null;
+  @state() private _discardModal: {
+    title: string;
+    message: string;
+    onConfirm: () => void;
+  } | null = null;
 
   private _unsub: (() => void) | null = null;
   private _subscribedConn: unknown = null;
   private _subscribing = false;
   private _hasInitialTab = false;
   private _lastDefaultTab: StudioTab | undefined;
+  private _toastTimer: number | null = null;
+  private _wasModalOpen = false;
 
   private _handleKeyDown = (e: KeyboardEvent): void => {
     if (e.key !== "Escape") return;
-    if (this._skipModal || this._previewModal || this._importModal || this._purgeModal) {
+    if (
+      this._skipModal ||
+      this._previewModal ||
+      this._importModal ||
+      this._purgeModal ||
+      this._discardModal
+    ) {
       this._skipModal = null;
       this._previewModal = null;
       this._importModal = null;
       this._purgeModal = null;
+      this._discardModal = null;
     }
   };
 
@@ -112,6 +137,7 @@ export class ScheduleStudioCard extends LitElement {
   public disconnectedCallback(): void {
     super.disconnectedCallback();
     window.removeEventListener("keydown", this._handleKeyDown);
+    this._clearToastTimer();
     this._teardownSub();
   }
 
@@ -119,6 +145,17 @@ export class ScheduleStudioCard extends LitElement {
     if (this.hass?.connection && this._subscribedConn !== this.hass.connection && !this._subscribing) {
       void this._ensureSubscribed();
     }
+    const modalOpen = Boolean(
+      this._skipModal ||
+        this._previewModal ||
+        this._importModal ||
+        this._purgeModal ||
+        this._discardModal,
+    );
+    if (modalOpen && !this._wasModalOpen) {
+      this.renderRoot.querySelector<HTMLElement>(".ss-modal")?.focus();
+    }
+    this._wasModalOpen = modalOpen;
   }
 
   private _teardownSub(): void {
@@ -173,8 +210,98 @@ export class ScheduleStudioCard extends LitElement {
     return String(err);
   }
 
-  private _showToast(kind: "error" | "info", text: string): void {
-    this._toast = { kind, text };
+  private _clearToastTimer(): void {
+    if (this._toastTimer !== null) {
+      window.clearTimeout(this._toastTimer);
+      this._toastTimer = null;
+    }
+  }
+
+  private _showToast(
+    kind: "error" | "info",
+    text: string,
+    action?: { label: string; onClick: () => void },
+  ): void {
+    this._clearToastTimer();
+    this._toast = {
+      kind,
+      text,
+      actionLabel: action?.label,
+      onAction: action?.onClick,
+    };
+    if (kind === "info") {
+      this._toastTimer = window.setTimeout(() => {
+        this._toast = null;
+        this._toastTimer = null;
+      }, action ? 6500 : 4200);
+    }
+  }
+
+  private async _withBusy<T>(fn: () => Promise<T>): Promise<T | undefined> {
+    if (this._busy) return undefined;
+    this._busy = true;
+    try {
+      return await fn();
+    } finally {
+      this._busy = false;
+    }
+  }
+
+  private _scrollToTop(): void {
+    if (this.panelMode) {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } else {
+      this.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }
+
+  private _hasUnsavedChanges(): { title: string; message: string } | null {
+    const st = this._studio;
+    if (!st) return null;
+    if (this._tab === "editor" && this._draft) {
+      const saved = this._editingSavedId
+        ? (st.schedules.find((s) => s.id === this._editingSavedId) ?? null)
+        : null;
+      const baseline = saved ?? createEmptyDraft(st.settings, st.sun_times.date);
+      if (isDraftDirty(this._draft, baseline)) {
+        return {
+          title: "Discard Unsaved Schedule?",
+          message: "You have unsaved changes in the Editor. Leave without saving?",
+        };
+      }
+    }
+    if (
+      this._tab === "settings" &&
+      this._settingsDraft &&
+      isSettingsDirty(this._settingsDraft, st.settings)
+    ) {
+      return {
+        title: "Discard Unsaved Settings?",
+        message: "You have unsaved changes in Settings. Leave without saving?",
+      };
+    }
+    return null;
+  }
+
+  private _runAfterDirtyCheck(proceed: () => void): void {
+    const unsaved = this._hasUnsavedChanges();
+    if (unsaved) {
+      this._discardModal = {
+        ...unsaved,
+        onConfirm: () => {
+          this._discardModal = null;
+          this._draft = null;
+          this._editingSavedId = null;
+          this._editorValidation = false;
+          if (this._studio) {
+            this._settingsDraft = structuredClone(this._studio.settings);
+          }
+          proceed();
+        },
+      };
+      return;
+    }
+    proceed();
   }
 
   private async _send<T = unknown>(msg: Record<string, unknown>): Promise<T | null> {
@@ -189,17 +316,26 @@ export class ScheduleStudioCard extends LitElement {
 
   private _openNewSchedule(): void {
     if (!this._studio) return;
-    this._draft = createEmptyDraft(this._studio.settings, this._studio.sun_times.date);
-    this._editingSavedId = null;
-    this._deviceSearch = "";
-    this._tab = "editor";
+    const st = this._studio;
+    this._runAfterDirtyCheck(() => {
+      this._draft = createEmptyDraft(st.settings, st.sun_times.date);
+      this._editingSavedId = null;
+      this._deviceSearch = "";
+      this._editorValidation = false;
+      this._tab = "editor";
+      this._scrollToTop();
+    });
   }
 
   private _openEditSchedule(sched: ScheduleItem): void {
-    this._draft = structuredClone(sched);
-    this._editingSavedId = sched.id;
-    this._deviceSearch = "";
-    this._tab = "editor";
+    this._runAfterDirtyCheck(() => {
+      this._draft = structuredClone(sched);
+      this._editingSavedId = sched.id;
+      this._deviceSearch = "";
+      this._editorValidation = false;
+      this._tab = "editor";
+      this._scrollToTop();
+    });
   }
 
   private async _saveDraft(): Promise<void> {
@@ -207,29 +343,54 @@ export class ScheduleStudioCard extends LitElement {
       this._draft ??
       (this._studio ? createEmptyDraft(this._studio.settings, this._studio.sun_times.date) : null);
     if (!draft) return;
-    const payload = serializeScheduleForUpsert(draft);
-    const res = await this._send<{ schedule: ScheduleItem }>({
-      type: "schedule_studio/upsert_schedule",
-      schedule: payload,
-    });
-    if (res) {
-      this._draft = null;
-      this._editingSavedId = null;
-      this._tab = "schedules";
-      this._showToast("info", `Saved "${res.schedule.name}".`);
+
+    const issues = validateDraft(draft);
+    if (issues.length > 0) {
+      this._editorValidation = true;
+      const firstField = issues[0].field;
+      const selector =
+        firstField === "name"
+          ? "#ss-name"
+          : firstField === "days"
+            ? "#ss-days-field"
+            : "#ss-devices-card";
+      requestAnimationFrame(() => {
+        const el = this.renderRoot.querySelector<HTMLElement>(selector);
+        el?.scrollIntoView({ behavior: "smooth", block: "center" });
+        if (firstField === "name") el?.focus();
+      });
+      return;
     }
+
+    await this._withBusy(async () => {
+      const payload = serializeScheduleForUpsert(draft);
+      const res = await this._send<{ schedule: ScheduleItem }>({
+        type: "schedule_studio/upsert_schedule",
+        schedule: payload,
+      });
+      if (res) {
+        this._draft = null;
+        this._editingSavedId = null;
+        this._editorValidation = false;
+        this._tab = "schedules";
+        this._scrollToTop();
+        this._showToast("info", `Saved "${res.schedule.name}".`);
+      }
+    });
   }
 
   private async _executePreview(scheduleId: string, leg: "start" | "off"): Promise<void> {
-    const res = await this._send({
-      type: "schedule_studio/run_schedule",
-      schedule_id: scheduleId,
-      leg,
-      force_preview: true,
+    await this._withBusy(async () => {
+      const res = await this._send({
+        type: "schedule_studio/run_schedule",
+        schedule_id: scheduleId,
+        leg,
+        force_preview: true,
+      });
+      if (res) {
+        this._showToast("info", `Preview triggered (${leg} leg).`);
+      }
     });
-    if (res) {
-      this._showToast("info", `Preview triggered (${leg} leg).`);
-    }
   }
 
   private async _exportJson(): Promise<void> {
@@ -320,39 +481,95 @@ export class ScheduleStudioCard extends LitElement {
               </div>
             `
           : nothing}
+      </div>
+    `;
+  }
 
-        ${this._toast
-          ? html`
-              <div class="ss-banner ${this._toast.kind === "error" ? "error" : "blue"}">
-                <div class="ss-banner-main">
-                  <ha-icon
-                    icon=${this._toast.kind === "error" ? "mdi:alert-circle-outline" : "mdi:check-circle-outline"}
-                  ></ha-icon>
-                  <span>${this._toast.text}</span>
-                </div>
-                <button
-                  type="button"
-                  class="ss-btn sm"
-                  @click=${() => {
-                    this._toast = null;
-                  }}
-                >
-                  Dismiss
-                </button>
-              </div>
-            `
-          : nothing}
+  private _renderToast() {
+    if (!this._toast) return nothing;
+    const toast = this._toast;
+    return html`
+      <div class="ss-toast-wrap" role=${toast.kind === "error" ? "alert" : "status"} aria-live="polite">
+        <div class="ss-toast ${toast.kind === "error" ? "error" : ""}">
+          <ha-icon
+            icon=${toast.kind === "error" ? "mdi:alert-circle-outline" : "mdi:check-circle-outline"}
+          ></ha-icon>
+          <span>${toast.text}</span>
+          <div class="ss-toast-actions">
+            ${toast.actionLabel && toast.onAction
+              ? html`
+                  <button
+                    type="button"
+                    class="ss-btn tonal sm"
+                    @click=${() => {
+                      const fn = toast.onAction;
+                      this._clearToastTimer();
+                      this._toast = null;
+                      fn?.();
+                    }}
+                  >
+                    ${toast.actionLabel}
+                  </button>
+                `
+              : nothing}
+            <button
+              type="button"
+              class="ss-btn ghost sm"
+              aria-label="Dismiss notification"
+              @click=${() => {
+                this._clearToastTimer();
+                this._toast = null;
+              }}
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
       </div>
     `;
   }
 
   private _renderModals() {
+    if (this._discardModal) {
+      const { title, message, onConfirm } = this._discardModal;
+      return html`
+        <div class="ss-modal-backdrop" @click=${() => (this._discardModal = null)}>
+          <div
+            class="ss-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="ss-modal-title"
+            tabindex="-1"
+            @click=${(e: Event) => e.stopPropagation()}
+          >
+            <h3 id="ss-modal-title">${title}</h3>
+            <p>${message}</p>
+            <div class="ss-modal-actions">
+              <button type="button" class="ss-btn" @click=${() => (this._discardModal = null)}>
+                Keep Editing
+              </button>
+              <button type="button" class="ss-btn danger" @click=${onConfirm}>
+                Discard Changes
+              </button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
     if (this._skipModal) {
       const target = this._skipModal;
       return html`
         <div class="ss-modal-backdrop" @click=${() => (this._skipModal = null)}>
-          <div class="ss-modal" role="dialog" aria-modal="true" @click=${(e: Event) => e.stopPropagation()}>
-            <h3>Skip Next Run?</h3>
+          <div
+            class="ss-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="ss-modal-title"
+            tabindex="-1"
+            @click=${(e: Event) => e.stopPropagation()}
+          >
+            <h3 id="ss-modal-title">Skip Next Run?</h3>
             <p><strong>${target.name}</strong> — ${describeSkipAction(target)}</p>
             <div class="ss-modal-actions">
               <button type="button" class="ss-btn" @click=${() => (this._skipModal = null)}>
@@ -378,8 +595,15 @@ export class ScheduleStudioCard extends LitElement {
       const { scheduleId, leg } = this._previewModal;
       return html`
         <div class="ss-modal-backdrop" @click=${() => (this._previewModal = null)}>
-          <div class="ss-modal" role="dialog" aria-modal="true" @click=${(e: Event) => e.stopPropagation()}>
-            <h3>Preview While Shadow Mode Is Active?</h3>
+          <div
+            class="ss-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="ss-modal-title"
+            tabindex="-1"
+            @click=${(e: Event) => e.stopPropagation()}
+          >
+            <h3 id="ss-modal-title">Preview While Shadow Mode Is Active?</h3>
             <p>
               Shadow Mode is currently on. Previewing will bypass Shadow Mode and control the
               selected physical lights immediately.
@@ -409,8 +633,15 @@ export class ScheduleStudioCard extends LitElement {
       const count = Array.isArray(backup.schedules) ? backup.schedules.length : 0;
       return html`
         <div class="ss-modal-backdrop" @click=${() => (this._importModal = null)}>
-          <div class="ss-modal" role="dialog" aria-modal="true" @click=${(e: Event) => e.stopPropagation()}>
-            <h3>Import Schedule Studio Backup?</h3>
+          <div
+            class="ss-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="ss-modal-title"
+            tabindex="-1"
+            @click=${(e: Event) => e.stopPropagation()}
+          >
+            <h3 id="ss-modal-title">Import Schedule Studio Backup?</h3>
             <p>
               This will replace current schedules and settings with the imported backup
               (${count} schedule${count === 1 ? "" : "s"}).
@@ -424,16 +655,18 @@ export class ScheduleStudioCard extends LitElement {
                 class="ss-btn danger"
                 @click=${async () => {
                   this._importModal = null;
-                  const res = await this._send<{ imported_count: number }>({
-                    type: "schedule_studio/import_json",
-                    backup,
+                  await this._withBusy(async () => {
+                    const res = await this._send<{ imported_count: number }>({
+                      type: "schedule_studio/import_json",
+                      backup,
+                    });
+                    if (res) {
+                      this._settingsDraft = this._studio
+                        ? structuredClone(this._studio.settings)
+                        : null;
+                      this._showToast("info", `Imported ${res.imported_count} schedules.`);
+                    }
                   });
-                  if (res) {
-                    this._settingsDraft = this._studio
-                      ? structuredClone(this._studio.settings)
-                      : null;
-                    this._showToast("info", `Imported ${res.imported_count} schedules.`);
-                  }
                 }}
               >
                 Replace &amp; Import
@@ -448,8 +681,17 @@ export class ScheduleStudioCard extends LitElement {
       const { id, name, count } = this._purgeModal;
       return html`
         <div class="ss-modal-backdrop" @click=${() => (this._purgeModal = null)}>
-          <div class="ss-modal" role="dialog" aria-modal="true" @click=${(e: Event) => e.stopPropagation()}>
-            <h3>${id ? "Permanently Purge Schedule?" : "Permanently Purge All Deleted?"}</h3>
+          <div
+            class="ss-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="ss-modal-title"
+            tabindex="-1"
+            @click=${(e: Event) => e.stopPropagation()}
+          >
+            <h3 id="ss-modal-title">
+              ${id ? "Permanently Purge Schedule?" : "Permanently Purge All Deleted?"}
+            </h3>
             <p>
               ${id
                 ? html`This will permanently delete <strong>${name || id}</strong>. This cannot be undone.`
@@ -464,17 +706,19 @@ export class ScheduleStudioCard extends LitElement {
                 class="ss-btn danger"
                 @click=${async () => {
                   this._purgeModal = null;
-                  const res = await this._send<{ purged: number }>(
-                    id
-                      ? { type: "schedule_studio/purge_deleted", schedule_id: id }
-                      : { type: "schedule_studio/purge_deleted" },
-                  );
-                  if (res) {
-                    this._showToast(
-                      "info",
-                      `Permanently purged ${res.purged} schedule${res.purged === 1 ? "" : "s"}.`,
+                  await this._withBusy(async () => {
+                    const res = await this._send<{ purged: number }>(
+                      id
+                        ? { type: "schedule_studio/purge_deleted", schedule_id: id }
+                        : { type: "schedule_studio/purge_deleted" },
                     );
-                  }
+                    if (res) {
+                      this._showToast(
+                        "info",
+                        `Permanently purged ${res.purged} schedule${res.purged === 1 ? "" : "s"}.`,
+                      );
+                    }
+                  });
                 }}
               >
                 Purge Permanently
@@ -508,65 +752,111 @@ export class ScheduleStudioCard extends LitElement {
     return html`
       <ha-card>
         <div class="ss-accent-bar" aria-hidden="true"></div>
-        <div class="ss-header">
-          <div class="ss-title">
-            <svg class="ss-brand-mark" viewBox="0 0 64 64" width="30" height="30" aria-hidden="true">
-              <defs>
-                <linearGradient id="ss-arc" x1="0%" y1="50%" x2="100%" y2="50%">
-                  <stop offset="0%" stop-color="#ff8c24" />
-                  <stop offset="50%" stop-color="#ffe6a3" />
-                  <stop offset="100%" stop-color="#38bdf8" />
-                </linearGradient>
-                <linearGradient id="ss-bulb" x1="50%" y1="0%" x2="50%" y2="100%">
-                  <stop offset="0%" stop-color="#fff4c4" />
-                  <stop offset="100%" stop-color="#ff9f2e" />
-                </linearGradient>
-              </defs>
-              <rect width="64" height="64" rx="15" fill="#131c2e" />
-              <path
-                d="M17.5 47 A21 21 0 1 1 46.5 47"
-                fill="none"
-                stroke="url(#ss-arc)"
-                stroke-width="3.6"
-                stroke-linecap="round"
-              />
-              <path
-                d="M32 17 C24.5 17 20 22.3 20 28.8 C20 33.4 22.8 36.6 25 39.2 C26.2 40.6 26.6 42.2 26.8 44 H37.2 C37.4 42.2 37.8 40.6 39 39.2 C41.2 36.6 44 33.4 44 28.8 C44 22.3 39.5 17 32 17 Z"
-                fill="url(#ss-bulb)"
-              />
-              <path
-                d="M32 23 V31 L37.5 34"
-                fill="none"
-                stroke="#131c2e"
-                stroke-width="3"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-              <rect x="27.2" y="46.4" width="9.6" height="3.2" rx="1.6" fill="#cbd5e1" />
-              <rect x="29" y="51" width="6" height="2.6" rx="1.3" fill="#94a3b8" />
-            </svg>
-            <span>${this.config.title || "Schedule Studio"}</span>
-          </div>
-        </div>
+        ${this.panelMode
+          ? nothing
+          : html`
+              <div class="ss-header">
+                <div class="ss-title">
+                  <svg class="ss-brand-mark" viewBox="0 0 64 64" width="30" height="30" aria-hidden="true">
+                    <defs>
+                      <linearGradient id="ss-arc" x1="0%" y1="50%" x2="100%" y2="50%">
+                        <stop offset="0%" stop-color="#ff8c24" />
+                        <stop offset="50%" stop-color="#ffe6a3" />
+                        <stop offset="100%" stop-color="#38bdf8" />
+                      </linearGradient>
+                      <linearGradient id="ss-bulb" x1="50%" y1="0%" x2="50%" y2="100%">
+                        <stop offset="0%" stop-color="#fff4c4" />
+                        <stop offset="100%" stop-color="#ff9f2e" />
+                      </linearGradient>
+                    </defs>
+                    <rect width="64" height="64" rx="15" fill="#131c2e" />
+                    <path
+                      d="M17.5 47 A21 21 0 1 1 46.5 47"
+                      fill="none"
+                      stroke="url(#ss-arc)"
+                      stroke-width="3.6"
+                      stroke-linecap="round"
+                    />
+                    <path
+                      d="M32 17 C24.5 17 20 22.3 20 28.8 C20 33.4 22.8 36.6 25 39.2 C26.2 40.6 26.6 42.2 26.8 44 H37.2 C37.4 42.2 37.8 40.6 39 39.2 C41.2 36.6 44 33.4 44 28.8 C44 22.3 39.5 17 32 17 Z"
+                      fill="url(#ss-bulb)"
+                    />
+                    <path
+                      d="M32 23 V31 L37.5 34"
+                      fill="none"
+                      stroke="#131c2e"
+                      stroke-width="3"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    />
+                    <rect x="27.2" y="46.4" width="9.6" height="3.2" rx="1.6" fill="#cbd5e1" />
+                    <rect x="29" y="51" width="6" height="2.6" rx="1.3" fill="#94a3b8" />
+                  </svg>
+                  <span>${this.config.title || "Schedule Studio"}</span>
+                </div>
+              </div>
+            `}
 
         <div class="ss-tabs-wrap">
-          <div class="ss-tabs" role="tablist">
+          <div
+            class="ss-tabs"
+            role="tablist"
+            @keydown=${(e: KeyboardEvent) => {
+              const curIdx = tabs.findIndex((t) => t.id === this._tab);
+              let nextIdx = -1;
+              if (e.key === "ArrowRight") nextIdx = (curIdx + 1) % tabs.length;
+              else if (e.key === "ArrowLeft") nextIdx = (curIdx - 1 + tabs.length) % tabs.length;
+              else if (e.key === "Home") nextIdx = 0;
+              else if (e.key === "End") nextIdx = tabs.length - 1;
+              if (nextIdx >= 0) {
+                e.preventDefault();
+                const target = tabs[nextIdx];
+                if (target.id !== this._tab) {
+                  this._runAfterDirtyCheck(() => {
+                    if (target.id === "editor" && !this._draft && st) {
+                      this._draft = createEmptyDraft(st.settings, st.sun_times.date);
+                      this._editingSavedId = null;
+                    }
+                    if (target.id === "settings" && st) {
+                      this._settingsDraft = structuredClone(st.settings);
+                    }
+                    this._editorValidation = false;
+                    this._tab = target.id;
+                    this._scrollToTop();
+                    requestAnimationFrame(() => {
+                      this.renderRoot.querySelector<HTMLElement>(".ss-tab.active")?.focus();
+                    });
+                  });
+                }
+              }
+            }}
+          >
             ${tabs.map(
               (t) => html`
                 <button
                   type="button"
                   role="tab"
                   aria-selected=${this._tab === t.id}
+                  tabindex=${this._tab === t.id ? "0" : "-1"}
                   class="ss-tab ${this._tab === t.id ? "active" : ""}"
                   @click=${() => {
-                    if (t.id === "editor" && !this._draft && st) {
-                      this._draft = createEmptyDraft(st.settings, st.sun_times.date);
-                      this._editingSavedId = null;
-                    }
-                    if (t.id === "settings" && st) {
-                      this._settingsDraft = structuredClone(st.settings);
-                    }
-                    this._tab = t.id;
+                    if (t.id === this._tab) return;
+                    this._runAfterDirtyCheck(() => {
+                      if (t.id === "editor" && st) {
+                        this._draft = createEmptyDraft(st.settings, st.sun_times.date);
+                        this._editingSavedId = null;
+                        this._deviceSearch = "";
+                      } else {
+                        this._draft = null;
+                        this._editingSavedId = null;
+                      }
+                      if (t.id === "settings" && st) {
+                        this._settingsDraft = structuredClone(st.settings);
+                      }
+                      this._editorValidation = false;
+                      this._tab = t.id;
+                      this._scrollToTop();
+                    });
                   }}
                 >
                   <ha-icon icon=${t.icon}></ha-icon>
@@ -592,49 +882,84 @@ export class ScheduleStudioCard extends LitElement {
                   (sched) => this._openEditSchedule(sched),
                 )
               : this._tab === "editor" && activeDraft
-                ? renderEditorView(st, activeDraft, savedForDraft, this._deviceSearch, {
-                    onPatchDraft: (patch) => {
-                      this._draft = { ...activeDraft, ...patch };
+                ? renderEditorView(
+                    st,
+                    activeDraft,
+                    savedForDraft,
+                    this._deviceSearch,
+                    {
+                      onPatchDraft: (patch) => {
+                        this._draft = { ...activeDraft, ...patch };
+                      },
+                      onDeviceSearch: (q) => {
+                        this._deviceSearch = q;
+                      },
+                      onSave: () => void this._saveDraft(),
+                      onCancel: () => {
+                        this._runAfterDirtyCheck(() => {
+                          this._draft = null;
+                          this._editingSavedId = null;
+                          this._editorValidation = false;
+                          this._tab = "schedules";
+                          this._scrollToTop();
+                        });
+                      },
+                      onDuplicate: (id) => {
+                        void this._withBusy(async () => {
+                          const res = await this._send<{ schedule: ScheduleItem }>({
+                            type: "schedule_studio/duplicate_schedule",
+                            schedule_id: id,
+                          });
+                          if (res) {
+                            this._draft = structuredClone(res.schedule);
+                            this._editingSavedId = res.schedule.id;
+                            this._deviceSearch = "";
+                            this._editorValidation = false;
+                            this._tab = "editor";
+                            this._scrollToTop();
+                            this._showToast("info", `Duplicated "${res.schedule.name}".`);
+                          }
+                        });
+                      },
+                      onPreview: (id, leg) => {
+                        if (st.options.shadow_mode) {
+                          this._previewModal = { scheduleId: id, leg };
+                        } else {
+                          void this._executePreview(id, leg);
+                        }
+                      },
+                      onDelete: (id) => {
+                        const deletedName = activeDraft.name || "schedule";
+                        void this._withBusy(async () => {
+                          const res = await this._send({
+                            type: "schedule_studio/soft_delete_schedule",
+                            schedule_id: id,
+                          });
+                          if (res) {
+                            this._draft = null;
+                            this._editingSavedId = null;
+                            this._editorValidation = false;
+                            this._tab = "schedules";
+                            this._scrollToTop();
+                            this._showToast("info", `Deleted "${deletedName}".`, {
+                              label: "Undo",
+                              onClick: () => {
+                                void this._send({
+                                  type: "schedule_studio/restore_schedule",
+                                  schedule_id: id,
+                                }).then((restored) => {
+                                  if (restored) {
+                                    this._showToast("info", `Restored "${deletedName}".`);
+                                  }
+                                });
+                              },
+                            });
+                          }
+                        });
+                      },
                     },
-                    onDeviceSearch: (q) => {
-                      this._deviceSearch = q;
-                    },
-                    onSave: () => void this._saveDraft(),
-                    onCancel: () => {
-                      this._draft = null;
-                      this._editingSavedId = null;
-                      this._tab = "schedules";
-                    },
-                    onDuplicate: async (id) => {
-                      const res = await this._send<{ schedule: ScheduleItem }>({
-                        type: "schedule_studio/duplicate_schedule",
-                        schedule_id: id,
-                      });
-                      if (res) {
-                        this._openEditSchedule(res.schedule);
-                        this._showToast("info", `Duplicated "${res.schedule.name}".`);
-                      }
-                    },
-                    onPreview: (id, leg) => {
-                      if (st.options.shadow_mode) {
-                        this._previewModal = { scheduleId: id, leg };
-                      } else {
-                        void this._executePreview(id, leg);
-                      }
-                    },
-                    onDelete: async (id) => {
-                      const res = await this._send({
-                        type: "schedule_studio/soft_delete_schedule",
-                        schedule_id: id,
-                      });
-                      if (res) {
-                        this._draft = null;
-                        this._editingSavedId = null;
-                        this._tab = "schedules";
-                        this._showToast("info", "Moved schedule to Deleted Automations.");
-                      }
-                    },
-                  })
+                    { busy: this._busy, showValidation: this._editorValidation },
+                  )
                 : this._tab === "settings" && !hideSettings
                   ? renderSettingsView(
                       st,
@@ -658,16 +983,21 @@ export class ScheduleStudioCard extends LitElement {
                             presets: { ...cur.presets, [key]: val },
                           };
                         },
-                        onSaveSettings: async () => {
-                          const draft = this._settingsDraft ?? structuredClone(st.settings);
-                          const res = await this._send<{ settings: StudioSettings }>({
-                            type: "schedule_studio/update_settings",
-                            settings: draft,
+                        onSaveSettings: () => {
+                          void this._withBusy(async () => {
+                            const draft = this._settingsDraft ?? structuredClone(st.settings);
+                            const res = await this._send<{ settings: StudioSettings }>({
+                              type: "schedule_studio/update_settings",
+                              settings: draft,
+                            });
+                            if (res) {
+                              this._settingsDraft = structuredClone(res.settings);
+                              this._showToast("info", "Settings saved.");
+                            }
                           });
-                          if (res) {
-                            this._settingsDraft = structuredClone(res.settings);
-                            this._showToast("info", "Settings saved.");
-                          }
+                        },
+                        onResetSettings: () => {
+                          this._settingsDraft = structuredClone(st.settings);
                         },
                         onHideEntity: async (eid) => {
                           const hidden = Array.from(
@@ -709,6 +1039,7 @@ export class ScheduleStudioCard extends LitElement {
                         },
                         onError: (msg) => this._showToast("error", msg),
                       },
+                      { busy: this._busy },
                     )
                   : renderSchedulesView(
                       st,
@@ -755,6 +1086,7 @@ export class ScheduleStudioCard extends LitElement {
                     )}
         </div>
       </ha-card>
+      ${this._renderToast()}
       ${this._renderModals()}
     `;
   }
@@ -802,7 +1134,7 @@ export class ScheduleStudioPanel extends LitElement {
         <span>Schedule Studio</span>
       </div>
       <div class="content">
-        <schedule-studio-card .hass=${this.hass}></schedule-studio-card>
+        <schedule-studio-card .hass=${this.hass} .panelMode=${true}></schedule-studio-card>
       </div>
     `;
   }

@@ -120,6 +120,7 @@ export function renderDevicePicker(
   search: string,
   readonly: boolean,
   cb: DevicePickerCallbacks,
+  invalid = false,
 ): TemplateResult {
   const q = search.trim().toLowerCase();
   const selectedSet = new Set(selectedEntities);
@@ -127,7 +128,7 @@ export function renderDevicePicker(
   const orphanIds = selectedEntities.filter((id) => !visibleIds.has(id));
 
   return html`
-    <div class="ed-card">
+    <div id="ss-devices-card" class="ed-card ${invalid ? "invalid" : ""}">
       <div class="ed-inline">
         <div class="ed-card-title">
           <ha-icon icon="mdi:lightbulb-group"></ha-icon>
