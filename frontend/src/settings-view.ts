@@ -1,5 +1,5 @@
 import { html, nothing, type TemplateResult } from "lit";
-import { resolveEffectiveKelvinRange } from "./helpers.ts";
+import { kelvinToRgb, resolveEffectiveKelvinRange } from "./helpers.ts";
 import type { RescueLampSnapshot, StudioSettings, StudioState } from "./types.ts";
 
 export interface SettingsCallbacks {
@@ -136,10 +136,11 @@ export function renderSettingsView(
                     <strong>2000–6500 K</strong>.`}
             </div>
 
-            <label class="ed-inline" style="cursor:pointer;">
+            <label class="st-toggle-row">
               <span class="ed-row-label">Override Kelvin range</span>
               <input
                 type="checkbox"
+                class="ss-switch"
                 .checked=${overrideOn}
                 ?disabled=${readonly}
                 @change=${(e: Event) => {
@@ -209,7 +210,13 @@ export function renderSettingsView(
                 <div class="ed-field">
                   <div class="ed-inline">
                     <label>${p.label}</label>
-                    <strong>${val} K</strong>
+                    <strong class="ss-tabular">
+                      <span
+                        class="ss-k-dot"
+                        style="background:rgb(${kelvinToRgb(val)});box-shadow:0 0 8px rgba(${kelvinToRgb(val)}, 0.55);"
+                      ></span
+                      >${val} K
+                    </strong>
                   </div>
                   <input
                     class="ss-kelvin-slider"
@@ -300,30 +307,33 @@ export function renderSettingsView(
           </div>
         </div>
 
-        <label class="ed-inline" style="cursor:pointer;">
+        <label class="st-toggle-row">
           <span class="ed-row-label">Enable Sunrise / Sunset triggers in Editor</span>
           <input
             type="checkbox"
+            class="ss-switch"
             .checked=${draft.enable_sun_triggers}
             ?disabled=${readonly}
             @change=${(e: Event) =>
               cb.onPatchSettings({ enable_sun_triggers: (e.target as HTMLInputElement).checked })}
           />
         </label>
-        <label class="ed-inline" style="cursor:pointer;">
+        <label class="st-toggle-row">
           <span class="ed-row-label">Include all switches (not only outlet smart plugs)</span>
           <input
             type="checkbox"
+            class="ss-switch"
             .checked=${draft.include_all_switches}
             ?disabled=${readonly}
             @change=${(e: Event) =>
               cb.onPatchSettings({ include_all_switches: (e.target as HTMLInputElement).checked })}
           />
         </label>
-        <label class="ed-inline" style="cursor:pointer;">
+        <label class="st-toggle-row">
           <span class="ed-row-label">Enable Fade-Out Brightness Rescue</span>
           <input
             type="checkbox"
+            class="ss-switch"
             .checked=${draft.fade_rescue_enabled}
             ?disabled=${readonly}
             @change=${(e: Event) =>

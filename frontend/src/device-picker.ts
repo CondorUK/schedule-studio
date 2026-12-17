@@ -32,6 +32,7 @@ function renderDeviceChip(
   onToggle: (eid: string) => void,
 ): TemplateResult {
   const offline = !dev.available;
+  const isOn = dev.available && dev.state === "on";
   const icon = dev.domain === "switch" ? "mdi:power-socket-uk" : "mdi:lightbulb-outline";
   const title = dev.has_kelvin_bounds
     ? `${dev.entity_id} · ${dev.min_color_temp_kelvin}–${dev.max_color_temp_kelvin} K`
@@ -44,7 +45,11 @@ function renderDeviceChip(
       @click=${() => onToggle(dev.entity_id)}
       title=${title}
     >
-      <ha-icon icon=${icon} style="--mdc-icon-size:16px;"></ha-icon>
+      <span
+        class="dp-state-dot ${offline ? "offline" : isOn ? "on" : ""}"
+        aria-hidden="true"
+      ></span>
+      <ha-icon icon=${icon} style="--mdc-icon-size:15px;"></ha-icon>
       <span>${dev.name}</span>
       ${offline
         ? html`<span class="dp-chip-tag offline">${selected ? "Included · Offline" : "Offline · Tap to add"}</span>`

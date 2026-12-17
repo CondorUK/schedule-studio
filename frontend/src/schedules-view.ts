@@ -1,5 +1,11 @@
 import { html, nothing, type TemplateResult } from "lit";
-import { bucketSchedules, formatShortDate, kelvinToRgb } from "./helpers.ts";
+import {
+  bucketSchedules,
+  formatFadeDuration,
+  formatShortDate,
+  getEffectiveFadeDuration,
+  kelvinToRgb,
+} from "./helpers.ts";
 import type { ScheduleItem, StudioState } from "./types.ts";
 
 export interface SchedulesCallbacks {
@@ -58,6 +64,10 @@ export function renderSchedulesView(
 ): TemplateResult {
   const buckets = bucketSchedules(state.schedules, state.settings.buckets);
   const activeCount = state.schedules.filter((s) => s.enabled).length;
+  const activeFadeIds = new Set(
+    state.active_fades.map((f) => f.schedule_id).filter((id): id is string => Boolean(id)),
+  );
+  const nextRunId = state.next_run?.schedule_id ?? null;
 
   return html`
     <div class="sc-toolbar">
@@ -107,55 +117,85 @@ export function renderSchedulesView(
                         ? "mdi:brightness-6"
                         : "mdi:lightbulb-on-outline";
                   const canSkip = sched.enabled && !sched.is_one_off;
+                  const isFading = sched.enabled && activeFadeIds.has(sched.id);
+                  const isNext = sched.enabled && nextRunId === sched.id;
+                  const effectiveFade = getEffectiveFadeDuration(sched);
+                  const fadeLabel =
+                    effectiveFade <= 0
+                      ? "Instant"
+                      : `${formatFadeDuration(effectiveFade, state.settings.default_transition)} fade`;
+                  const lightSpec =
+                    sched.action === "off"
+                      ? "Turn Off"
+                      : `${sched.brightness}% · ${sched.color_temp}K`;
                   return html`
                     <div class="sc-row ${sched.enabled ? "enabled" : "disabled"}" style=${rowStyle}>
-                      <button
-                        class="sc-icon-btn"
-                        title=${sched.enabled ? "Disable schedule" : "Enable schedule"}
-                        aria-label=${`${sched.enabled ? "Disable" : "Enable"} ${sched.name}`}
-                        @click=${(e: Event) => {
-                          e.stopPropagation();
-                          cb.onToggleEnabled(sched);
-                        }}
-                      >
-                        <ha-icon icon=${icon}></ha-icon>
-                      </button>
-
                       <button class="sc-row-body" @click=${() => cb.onEditSchedule(sched)}>
-                        <div class="sc-row-name">${sched.name}</div>
-                        <div class="sc-row-sub">
-                          <span>${formatTriggerLabel(sched)}</span>
-                          <span>· ${formatDaysShort(sched)}</span>
-                          <span>· ${sched.entities.length} device${sched.entities.length === 1 ? "" : "s"}</span>
-                          ${sched.skip_active
-                            ? html`<span class="sc-pill amber">Skipped ${formatShortDate(sched.skip_date)}</span>`
-                            : nothing}
-                          ${sched.clamp_warning
-                            ? html`<span class="sc-pill amber">Clamp warning</span>`
-                            : nothing}
+                        <span class="sc-icon-badge" aria-hidden="true">
+                          <ha-icon icon=${icon}></ha-icon>
+                        </span>
+
+                        <div class="sc-row-text">
+                          <div class="sc-row-title-line">
+                            <span class="sc-row-name">${sched.name}</span>
+                            ${isFading
+                              ? html`<span class="sc-pill"><span class="sc-live-dot"></span>Fading</span>`
+                              : isNext
+                                ? html`<span class="sc-pill green">Next up</span>`
+                                : nothing}
+                          </div>
+                          <div class="sc-row-sub">
+                            <span class="sc-row-time">${formatTriggerLabel(sched)}</span>
+                            <span>· ${formatDaysShort(sched)}</span>
+                            <span>· ${sched.entities.length} device${sched.entities.length === 1 ? "" : "s"}</span>
+                            ${sched.skip_active
+                              ? html`<span class="sc-pill amber">Skipped ${formatShortDate(sched.skip_date)}</span>`
+                              : nothing}
+                            ${sched.clamp_warning
+                              ? html`<span class="sc-pill amber">Clamp warning</span>`
+                              : nothing}
+                          </div>
+                        </div>
+
+                        <div class="sc-specs" aria-hidden="true">
+                          <span class="sc-spec-pill">${lightSpec}</span>
+                          <span class="sc-spec-pill muted">${fadeLabel}</span>
                         </div>
                       </button>
 
-                      ${canSkip
-                        ? html`
-                            <button
-                              class="sc-skip-btn ${sched.skip_active ? "active" : ""}"
-                              title=${sched.skip_active ? "Clear skip" : "Skip next run"}
-                              aria-label=${`${sched.skip_active ? "Clear skip for" : "Skip next run of"} ${sched.name}`}
-                              @click=${() =>
-                                sched.skip_active
-                                  ? cb.onClearSkip(sched)
-                                  : cb.onRequestSkip(sched)}
-                            >
-                              <ha-icon
-                                icon=${sched.skip_active
-                                  ? "mdi:calendar-check"
-                                  : "mdi:skip-next-circle-outline"}
-                              ></ha-icon>
-                              <span>${sched.skip_active ? "Undo" : "Skip"}</span>
-                            </button>
-                          `
-                        : nothing}
+                      <div class="sc-row-controls">
+                        ${canSkip
+                          ? html`
+                              <button
+                                class="sc-skip-btn ${sched.skip_active ? "active" : ""}"
+                                title=${sched.skip_active ? "Clear skip" : "Skip next run"}
+                                aria-label=${`${sched.skip_active ? "Clear skip for" : "Skip next run of"} ${sched.name}`}
+                                @click=${(e: Event) => {
+                                  e.stopPropagation();
+                                  if (sched.skip_active) cb.onClearSkip(sched);
+                                  else cb.onRequestSkip(sched);
+                                }}
+                              >
+                                <ha-icon
+                                  icon=${sched.skip_active
+                                    ? "mdi:calendar-check"
+                                    : "mdi:skip-next-circle-outline"}
+                                ></ha-icon>
+                                ${sched.skip_active ? html`<span>Undo</span>` : nothing}
+                              </button>
+                            `
+                          : nothing}
+
+                        <input
+                          type="checkbox"
+                          class="ss-switch"
+                          .checked=${sched.enabled}
+                          title=${sched.enabled ? "Disable schedule" : "Enable schedule"}
+                          aria-label=${`${sched.enabled ? "Disable" : "Enable"} ${sched.name}`}
+                          @click=${(e: Event) => e.stopPropagation()}
+                          @change=${() => cb.onToggleEnabled(sched)}
+                        />
+                      </div>
                     </div>
                   `;
                 })}

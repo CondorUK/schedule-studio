@@ -4,8 +4,10 @@ import {
   WEEKDAYS,
   findClampedDevices,
   formatFadeDuration,
+  formatShortDate,
   getEffectiveFadeDuration,
   isDraftDirty,
+  kelvinToRgb,
   parseHhmm,
   patchFadeDuration,
   resolveEffectiveKelvinRange,
@@ -28,6 +30,35 @@ const PRESET_LIST: readonly { key: keyof StudioState["settings"]["presets"]; lab
   { key: "neutral", label: "Neutral" },
   { key: "daylight", label: "Daylight" },
 ];
+
+function formatDraftSummary(draft: ScheduleItem): string {
+  const days = draft.is_one_off
+    ? draft.one_off_date
+      ? `One-Off (${formatShortDate(draft.one_off_date)})`
+      : "One-Off"
+    : draft.days.length === 7
+      ? "Every day"
+      : draft.days.length === 5 && !draft.days.includes("sat") && !draft.days.includes("sun")
+        ? "Weekdays"
+        : draft.days.length === 2 && draft.days.includes("sat") && draft.days.includes("sun")
+          ? "Weekends"
+          : draft.days.length === 0
+            ? "No days selected"
+            : `${draft.days.length} days/wk`;
+
+  const fmtLeg = (t: TriggerType, time: string, off: number) =>
+    t === "time"
+      ? time || "--:--"
+      : `${t === "sunrise" ? "Sunrise" : "Sunset"}${off === 0 ? "" : off > 0 ? `+${off}m` : `${off}m`}`;
+
+  const startStr = fmtLeg(draft.trigger_type, draft.time, draft.sun_offset);
+  const timing =
+    draft.action === "on" && draft.has_off_time
+      ? `${startStr} → ${fmtLeg(draft.off_trigger_type, draft.off_time, draft.off_sun_offset)}`
+      : startStr;
+  const devStr = `${draft.entities.length} device${draft.entities.length === 1 ? "" : "s"}`;
+  return `${days} · ${timing} · ${devStr}`;
+}
 
 function renderTriggerControls(
   opts: {
@@ -56,7 +87,7 @@ function renderTriggerControls(
   return html`
     ${showSun
       ? html`
-          <div class="ss-chip-row">
+          <div class="ss-seg equal">
             ${(
               [
                 ["time", "Fixed Time", "mdi:clock-outline"],
@@ -67,7 +98,7 @@ function renderTriggerControls(
               ([val, lbl, icon]) => html`
                 <button
                   type="button"
-                  class="ss-chip ${opts.triggerType === val ? "active amber" : ""}"
+                  class="ss-seg-btn ${opts.triggerType === val ? "active amber" : ""}"
                   ?disabled=${opts.readonly}
                   @click=${() => setField("trigger_type", "off_trigger_type", val)}
                 >
@@ -115,10 +146,11 @@ function renderTriggerControls(
 
           <div class="ed-two-col">
             <div class="ed-field">
-              <label class="ed-inline">
+              <label class="st-toggle-row">
                 <span>Not Before</span>
                 <input
                   type="checkbox"
+                  class="ss-switch"
                   .checked=${opts.hasEarliest}
                   ?disabled=${opts.readonly}
                   @change=${(e: Event) => {
@@ -156,10 +188,11 @@ function renderTriggerControls(
             </div>
 
             <div class="ed-field">
-              <label class="ed-inline">
+              <label class="st-toggle-row">
                 <span>Not After</span>
                 <input
                   type="checkbox"
+                  class="ss-switch"
                   .checked=${opts.hasLatest}
                   ?disabled=${opts.readonly}
                   @change=${(e: Event) => {
@@ -221,6 +254,10 @@ export function renderEditorView(
   const readonly = !state.permissions.can_edit;
   const dirty = isDraftDirty(draft, saved);
   const isExisting = Boolean(saved && draft.id);
+  const glowRgb =
+    draft.action === "off" ? "129, 140, 248" : kelvinToRgb(draft.color_temp || 3000);
+  const effectiveFade = getEffectiveFadeDuration(draft);
+  const fadeDisplay = formatFadeDuration(effectiveFade, state.settings.default_transition);
 
   const toggleDay = (day: WeekdayKey) => {
     const next = WEEKDAYS.map((w) => w.key).filter((k) =>
@@ -245,9 +282,22 @@ export function renderEditorView(
       <div class="ed-col">
         <!-- Card 1: Basics -->
         <div class="ed-card">
-          <div class="ed-card-title">
-            <ha-icon icon="mdi:tune"></ha-icon>
-            <span>Basics</span>
+          <div class="ed-card-hdr">
+            <div class="ed-card-title">
+              <ha-icon icon="mdi:tune"></ha-icon>
+              <span>Basics</span>
+            </div>
+            <label class="ed-inline" style="gap:8px; font-size:0.82rem; cursor:pointer;">
+              <span class="ed-row-label">Enabled</span>
+              <input
+                type="checkbox"
+                class="ss-switch"
+                .checked=${draft.enabled}
+                ?disabled=${readonly}
+                @change=${(e: Event) =>
+                  cb.onPatchDraft({ enabled: (e.target as HTMLInputElement).checked })}
+              />
+            </label>
           </div>
 
           <div class="ed-field">
@@ -263,45 +313,33 @@ export function renderEditorView(
             />
           </div>
 
-          <div class="ed-inline">
-            <div class="ss-chip-row">
-              <button
-                type="button"
-                class="ss-chip ${draft.action === "on" ? "active green" : ""}"
-                ?disabled=${readonly}
-                @click=${() => cb.onPatchDraft({ action: "on" })}
-              >
-                <ha-icon icon="mdi:lightbulb-on-outline"></ha-icon>
-                <span>Turn On</span>
-              </button>
-              <button
-                type="button"
-                class="ss-chip ${draft.action === "off" ? "active amber" : ""}"
-                ?disabled=${readonly}
-                @click=${() => cb.onPatchDraft({ action: "off", has_off_time: false })}
-              >
-                <ha-icon icon="mdi:lightbulb-off-outline"></ha-icon>
-                <span>Turn Off</span>
-              </button>
-            </div>
-            <label class="ed-inline" style="gap:6px; font-size:0.84rem; cursor:pointer;">
-              <input
-                type="checkbox"
-                .checked=${draft.enabled}
-                ?disabled=${readonly}
-                @change=${(e: Event) =>
-                  cb.onPatchDraft({ enabled: (e.target as HTMLInputElement).checked })}
-              />
-              <span>Enabled</span>
-            </label>
+          <div class="ss-seg equal">
+            <button
+              type="button"
+              class="ss-seg-btn ${draft.action === "on" ? "active green" : ""}"
+              ?disabled=${readonly}
+              @click=${() => cb.onPatchDraft({ action: "on" })}
+            >
+              <ha-icon icon="mdi:lightbulb-on-outline"></ha-icon>
+              <span>Turn On</span>
+            </button>
+            <button
+              type="button"
+              class="ss-seg-btn ${draft.action === "off" ? "active amber" : ""}"
+              ?disabled=${readonly}
+              @click=${() => cb.onPatchDraft({ action: "off", has_off_time: false })}
+            >
+              <ha-icon icon="mdi:lightbulb-off-outline"></ha-icon>
+              <span>Turn Off</span>
+            </button>
           </div>
 
           ${isExisting && !readonly
             ? html`
-                <div class="ss-chip-row" style="padding-top:4px; border-top:1px solid var(--divider-color);">
+                <div class="ss-chip-row ed-divider">
                   <button
                     type="button"
-                    class="ss-btn sm"
+                    class="ss-btn tonal sm"
                     ?disabled=${dirty}
                     title=${dirty ? "Save changes to preview" : "Run Start leg now"}
                     @click=${() => cb.onPreview(draft.id, "start")}
@@ -325,7 +363,7 @@ export function renderEditorView(
                     : nothing}
                   <button
                     type="button"
-                    class="ss-btn sm"
+                    class="ss-btn ghost sm"
                     @click=${() => cb.onDuplicate(draft.id)}
                   >
                     <ha-icon icon="mdi:content-copy"></ha-icon>
@@ -334,6 +372,7 @@ export function renderEditorView(
                   <button
                     type="button"
                     class="ss-btn danger sm"
+                    style="margin-left:auto;"
                     @click=${() => cb.onDelete(draft.id)}
                   >
                     <ha-icon icon="mdi:delete-outline"></ha-icon>
@@ -354,10 +393,10 @@ export function renderEditorView(
             <span>Timing &amp; Repeat</span>
           </div>
 
-          <div class="ss-chip-row">
+          <div class="ss-seg equal">
             <button
               type="button"
-              class="ss-chip ${!draft.is_one_off ? "active" : ""}"
+              class="ss-seg-btn ${!draft.is_one_off ? "active" : ""}"
               ?disabled=${readonly}
               @click=${() => cb.onPatchDraft({ is_one_off: false })}
             >
@@ -366,7 +405,7 @@ export function renderEditorView(
             </button>
             <button
               type="button"
-              class="ss-chip ${draft.is_one_off ? "active amber" : ""}"
+              class="ss-seg-btn ${draft.is_one_off ? "active amber" : ""}"
               ?disabled=${readonly}
               @click=${() =>
                 cb.onPatchDraft({
@@ -434,13 +473,14 @@ export function renderEditorView(
 
           ${draft.action === "on"
             ? html`
-                <div style="padding-top:8px; border-top:1px solid var(--divider-color);">
-                  <label class="ed-inline" style="cursor:pointer;">
+                <div class="ed-divider">
+                  <label class="st-toggle-row">
                     <span class="ed-row-label" style="font-weight:600; color:var(--primary-text-color);">
                       Paired Auto-Off
                     </span>
                     <input
                       type="checkbox"
+                      class="ss-switch"
                       .checked=${draft.has_off_time}
                       ?disabled=${readonly}
                       @change=${(e: Event) =>
@@ -484,15 +524,14 @@ export function renderEditorView(
           </div>
 
           ${(() => {
-            const effectiveFade = getEffectiveFadeDuration(draft);
             const sliderVal = effectiveFade <= 0 ? 0 : Math.max(1, Math.round(effectiveFade));
             return html`
               <div class="ed-field">
                 <div class="ed-inline">
                   <label>Fade</label>
-                  <strong>${formatFadeDuration(effectiveFade, state.settings.default_transition)}</strong>
+                  <strong class="ss-tabular">${fadeDisplay}</strong>
                 </div>
-                <div class="ss-chip-row">
+                <div class="ss-seg equal">
                   ${(
                     [
                       [0, "Instant"],
@@ -506,7 +545,7 @@ export function renderEditorView(
                     ([val, label]) => html`
                       <button
                         type="button"
-                        class="ss-chip ${effectiveFade === val ? (val === 0 ? "active" : "active amber") : ""}"
+                        class="ss-seg-btn ${effectiveFade === val ? (val === 0 ? "active" : "active amber") : ""}"
                         ?disabled=${readonly}
                         @click=${() => cb.onPatchDraft(patchFadeDuration(val))}
                       >
@@ -535,19 +574,39 @@ export function renderEditorView(
                 <div class="ed-field">
                   <div class="ed-inline">
                     <label>Target Brightness</label>
-                    <strong>${draft.brightness}%</strong>
+                    <strong class="ss-tabular">${draft.brightness}%</strong>
                   </div>
-                  <input
-                    class="ss-range"
-                    type="range"
-                    min="1"
-                    max="100"
-                    step="1"
-                    .value=${String(draft.brightness)}
-                    ?disabled=${readonly}
-                    @input=${(e: Event) =>
-                      cb.onPatchDraft({ brightness: Number((e.target as HTMLInputElement).value) })}
-                  />
+                  <div
+                    class="ss-glow-slider ${readonly ? "disabled" : ""}"
+                    style="--glow-rgb: ${glowRgb};"
+                  >
+                    <div class="ss-glow-fill" style="width:${draft.brightness}%;"></div>
+                    <div class="ss-glow-overlay">
+                      <span
+                        class="ss-glow-overlay-left"
+                        style="color:${draft.brightness > 32 ? "#141821" : "var(--primary-text-color)"};"
+                      >
+                        <ha-icon icon="mdi:brightness-6"></ha-icon>
+                        <span>Brightness</span>
+                      </span>
+                      <span
+                        style="color:${draft.brightness > 82 ? "#141821" : "var(--primary-text-color)"};"
+                      >
+                        ${draft.brightness}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min="1"
+                      max="100"
+                      step="1"
+                      aria-label="Target Brightness"
+                      .value=${String(draft.brightness)}
+                      ?disabled=${readonly}
+                      @input=${(e: Event) =>
+                        cb.onPatchDraft({ brightness: Number((e.target as HTMLInputElement).value) })}
+                    />
+                  </div>
                 </div>
 
                 ${(() => {
@@ -571,16 +630,22 @@ export function renderEditorView(
                             (${kr.min}–${kr.max} K · ${kr.isOverride ? "Override" : "Auto"})
                           </span>
                         </label>
-                        <strong>${draft.color_temp} K</strong>
+                        <strong class="ss-tabular">
+                          <span
+                            class="ss-k-dot"
+                            style="background:rgb(${glowRgb});box-shadow:0 0 8px rgba(${glowRgb}, 0.6);"
+                          ></span
+                          >${draft.color_temp} K
+                        </strong>
                       </div>
-                      <div class="ss-chip-row">
+                      <div class="ss-seg equal">
                         ${PRESET_LIST.map((p) => {
                           const k = state.settings.presets[p.key];
                           const active = draft.color_preset === p.key && draft.color_temp === k;
                           return html`
                             <button
                               type="button"
-                              class="ss-chip ${active ? "active amber" : ""}"
+                              class="ss-seg-btn ${active ? "active amber" : ""}"
                               ?disabled=${readonly}
                               @click=${() => cb.onPatchDraft({ color_preset: p.key, color_temp: k })}
                             >
@@ -620,10 +685,11 @@ export function renderEditorView(
                   `;
                 })()}
 
-                <label class="ed-inline" style="cursor:pointer;">
+                <label class="st-toggle-row">
                   <span class="ed-row-label">Include already-on lights (glide smoothly)</span>
                   <input
                     type="checkbox"
+                    class="ss-switch"
                     .checked=${draft.include_already_on}
                     ?disabled=${readonly}
                     @change=${(e: Event) =>
@@ -635,8 +701,30 @@ export function renderEditorView(
         </div>
       </div>
 
-      <!-- Right Column: Floor/Area Device Picker -->
+      <!-- Right Column: Live Lighting Preview + Floor/Area Device Picker -->
       <div class="ed-col">
+        <div class="ed-preview-card" style="--glow-rgb: ${glowRgb};">
+          <div
+            class="ed-preview-orb ${draft.action === "off" ? "off" : ""}"
+            style=${draft.action === "on"
+              ? `opacity:${(0.28 + (draft.brightness / 100) * 0.72).toFixed(2)}; box-shadow:0 0 ${Math.round(draft.brightness * 0.34)}px rgba(${glowRgb}, ${(0.25 + (draft.brightness / 100) * 0.5).toFixed(2)});`
+              : ""}
+          >
+            <ha-icon
+              icon=${draft.action === "off" ? "mdi:lightbulb-off-outline" : "mdi:lightbulb-on"}
+            ></ha-icon>
+          </div>
+          <div class="ed-preview-body">
+            <div class="ed-preview-kicker">Live Schedule Preview</div>
+            <div class="ed-preview-spec">
+              ${draft.action === "off"
+                ? `Turn Off · ${fadeDisplay}`
+                : `${draft.brightness}% · ${draft.color_temp} K · ${fadeDisplay}`}
+            </div>
+            <div class="ed-preview-sub">${formatDraftSummary(draft)}</div>
+          </div>
+        </div>
+
         ${renderDevicePicker(state, draft.entities, deviceSearch, readonly, {
           onSearch: cb.onDeviceSearch,
           onToggleEntity: (eid) => {
@@ -653,15 +741,24 @@ export function renderEditorView(
     </div>
 
     <div class="ed-actions">
-      <button type="button" class="ss-btn" @click=${cb.onCancel}>Cancel</button>
-      ${!readonly
-        ? html`
-            <button type="button" class="ss-btn primary" @click=${cb.onSave}>
-              <ha-icon icon="mdi:content-save-outline"></ha-icon>
-              <span>${isExisting ? "Save Changes" : "Create Schedule"}</span>
-            </button>
-          `
-        : nothing}
+      <span class="sc-meta">
+        ${dirty
+          ? "Unsaved changes"
+          : isExisting
+            ? draft.name || "Editing schedule"
+            : "New schedule"}
+      </span>
+      <div class="ed-actions-btns">
+        <button type="button" class="ss-btn" @click=${cb.onCancel}>Cancel</button>
+        ${!readonly
+          ? html`
+              <button type="button" class="ss-btn primary" @click=${cb.onSave}>
+                <ha-icon icon="mdi:content-save-outline"></ha-icon>
+                <span>${isExisting ? "Save Changes" : "Create Schedule"}</span>
+              </button>
+            `
+          : nothing}
+      </div>
     </div>
   `;
 }
