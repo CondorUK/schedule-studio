@@ -5,6 +5,15 @@ export type FadeType = "fast" | "slow";
 export type SkipMode = "" | "cycle" | "off_only";
 export type StudioTab = "schedules" | "timeline" | "editor" | "settings";
 
+export interface NextOverride {
+  for_date: string;
+  mode: "cycle" | "off_only";
+  start_date: string;
+  start_time: string;
+  off_date: string;
+  off_time: string;
+}
+
 export interface ScheduleItem {
   id: string;
   name: string;
@@ -13,6 +22,7 @@ export interface ScheduleItem {
   one_off_date: string;
   skip_date: string;
   skip_mode: SkipMode;
+  next_override?: NextOverride | null;
   trigger_type: TriggerType;
   time: string;
   sun_offset: number;
@@ -44,6 +54,7 @@ export interface ScheduleItem {
   next_run?: string | null;
   next_run_leg?: "start" | "off" | null;
   skip_active?: boolean;
+  override_active?: boolean;
 }
 
 export interface DeletedScheduleItem extends ScheduleItem {
@@ -120,6 +131,7 @@ export interface RunLogEntry {
   shadow: boolean;
   skipped: boolean;
   force_preview: boolean;
+  overridden?: boolean;
 }
 
 export interface DeviceItem {

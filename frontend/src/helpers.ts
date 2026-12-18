@@ -246,6 +246,7 @@ export interface TimelineBar {
   isOvernightTail: boolean;
   hasConflict: boolean;
   oneOffLabel: string;
+  isOneTimeOverride?: boolean;
   timeRangeLabel: string;
 }
 
@@ -368,8 +369,19 @@ export function buildTimelineBars(
 
     const oneOffLabel = sched.is_one_off ? formatShortDate(sched.one_off_date) : "";
     const hasConflict = conflictIds.has(sched.id);
+    const ov = !sched.is_one_off ? (sched.next_override ?? null) : null;
 
-    if (tailFromPrev && offMin !== null && offMin > 0) {
+    const normalStartSuppressed = Boolean(ov && ov.mode === "cycle" && ov.for_date === targetIso);
+    const normalTailSuppressed = Boolean(
+      ov &&
+        ((ov.mode === "cycle" && ov.for_date === prevIso) ||
+          (ov.mode === "off_only" && ov.for_date === targetIso)),
+    );
+    const offReplacedToday = Boolean(
+      ov && ov.mode === "off_only" && ov.for_date === targetIso && offMin !== null,
+    );
+
+    if (tailFromPrev && !normalTailSuppressed && offMin !== null && offMin > 0) {
       const widthPct = (offMin / 1440) * 100;
       const fadeOutPct = fadeMin > 0 ? Math.min(widthPct, (fadeMin / 1440) * 100) : 0;
       bars.push({
@@ -387,14 +399,25 @@ export function buildTimelineBars(
       });
     }
 
-    if (startsOnDay) {
+    if (startsOnDay && !normalStartSuppressed) {
       const leftPct = (startMin / 1440) * 100;
-      if (offMin !== null) {
-        const endMin = isOvernight ? 1440 : Math.max(startMin + 15, offMin);
+      let effOffMin = offMin;
+      let effOvernight = isOvernight;
+      let isMovedOff = false;
+      if (offReplacedToday && ov) {
+        const parsedOvOff = parseHhmm(ov.off_time);
+        if (parsedOvOff !== null) {
+          effOffMin = parsedOvOff;
+          effOvernight = ov.off_date !== targetIso || parsedOvOff < startMin;
+          isMovedOff = true;
+        }
+      }
+      if (effOffMin !== null) {
+        const endMin = effOvernight ? 1440 : Math.max(startMin + 15, effOffMin);
         const widthPct = Math.max(1.2, ((endMin - startMin) / 1440) * 100);
         const fadeInPct = fadeMin > 0 ? Math.min(widthPct, (fadeMin / 1440) * 100) : 0;
         const fadeOutPct =
-          !isOvernight && fadeMin > 0 ? Math.min(widthPct, (fadeMin / 1440) * 100) : 0;
+          !effOvernight && fadeMin > 0 ? Math.min(widthPct, (fadeMin / 1440) * 100) : 0;
         bars.push({
           key: `${sched.id}_head`,
           schedule: sched,
@@ -406,7 +429,8 @@ export function buildTimelineBars(
           isOvernightTail: false,
           hasConflict,
           oneOffLabel,
-          timeRangeLabel: `${formatHhmm(startMin)} → ${formatHhmm(offMin)}${isOvernight ? " (+1d)" : ""}`,
+          isOneTimeOverride: isMovedOff,
+          timeRangeLabel: `${formatHhmm(startMin)} → ${formatHhmm(effOffMin)}${effOvernight ? " (+1d)" : ""}`,
         });
       } else {
         const spanMin = Math.max(20, fadeMin);
@@ -426,6 +450,81 @@ export function buildTimelineBars(
         });
       }
     }
+
+    // Render moved one-time override bars on their target date(s)
+    if (ov) {
+      const ovStartMin = ov.mode === "cycle" ? parseHhmm(ov.start_time) : null;
+      const ovOffMin = ov.off_time ? parseHhmm(ov.off_time) : null;
+
+      if (ov.mode === "cycle" && ov.start_date === targetIso && ovStartMin !== null) {
+        const leftPct = (ovStartMin / 1440) * 100;
+        if (ovOffMin !== null && ov.off_date) {
+          const ovOvernight = ov.off_date !== ov.start_date || ovOffMin < ovStartMin;
+          const endMin = ovOvernight ? 1440 : Math.max(ovStartMin + 15, ovOffMin);
+          const widthPct = Math.max(1.2, ((endMin - ovStartMin) / 1440) * 100);
+          const fadeInPct = fadeMin > 0 ? Math.min(widthPct, (fadeMin / 1440) * 100) : 0;
+          const fadeOutPct =
+            !ovOvernight && fadeMin > 0 ? Math.min(widthPct, (fadeMin / 1440) * 100) : 0;
+          bars.push({
+            key: `${sched.id}_ov_head`,
+            schedule: sched,
+            leftPct,
+            widthPct: Math.min(100 - leftPct, widthPct),
+            fadeInPct,
+            fadeOutPct,
+            isSpan: true,
+            isOvernightTail: false,
+            hasConflict: false,
+            oneOffLabel: "",
+            isOneTimeOverride: true,
+            timeRangeLabel: `${formatHhmm(ovStartMin)} → ${formatHhmm(ovOffMin)}${ovOvernight ? " (+1d)" : ""}`,
+          });
+        } else {
+          const spanMin = Math.max(20, fadeMin);
+          const widthPct = Math.min(100 - leftPct, (spanMin / 1440) * 100);
+          bars.push({
+            key: `${sched.id}_ov_pt`,
+            schedule: sched,
+            leftPct,
+            widthPct,
+            fadeInPct: sched.action === "on" && fadeMin > 0 ? widthPct : 0,
+            fadeOutPct: sched.action === "off" && fadeMin > 0 ? widthPct : 0,
+            isSpan: false,
+            isOvernightTail: false,
+            hasConflict: false,
+            oneOffLabel: "",
+            isOneTimeOverride: true,
+            timeRangeLabel: `${formatHhmm(ovStartMin)}${fadeMin > 0 ? ` (${formatFadeDuration(fadeMin)} fade)` : ""}`,
+          });
+        }
+      }
+
+      // Overnight tail of a moved cycle OR an off_only push across midnight
+      if (
+        ovOffMin !== null &&
+        ovOffMin > 0 &&
+        ov.off_date === targetIso &&
+        ((ov.mode === "cycle" && ov.off_date !== ov.start_date) ||
+          (ov.mode === "off_only" && ov.off_date !== ov.for_date))
+      ) {
+        const widthPct = (ovOffMin / 1440) * 100;
+        const fadeOutPct = fadeMin > 0 ? Math.min(widthPct, (fadeMin / 1440) * 100) : 0;
+        bars.push({
+          key: `${sched.id}_ov_tail`,
+          schedule: sched,
+          leftPct: 0,
+          widthPct,
+          fadeInPct: 0,
+          fadeOutPct,
+          isSpan: true,
+          isOvernightTail: true,
+          hasConflict: false,
+          oneOffLabel: "",
+          isOneTimeOverride: true,
+          timeRangeLabel: `00:00 → ${formatHhmm(ovOffMin)}`,
+        });
+      }
+    }
   }
 
   bars.sort((a, b) => a.leftPct - b.leftPct || a.schedule.name.localeCompare(b.schedule.name));
@@ -441,6 +540,7 @@ export function createEmptyDraft(settings: StudioSettings, todayIso: string): Sc
     one_off_date: todayIso,
     skip_date: "",
     skip_mode: "",
+    next_override: null,
     trigger_type: "time",
     time: "18:00",
     sun_offset: 0,
@@ -556,15 +656,40 @@ export function serializeScheduleForUpsert(draft: ScheduleItem): Record<string, 
   const {
     skip_date: _skipDate,
     skip_mode: _skipMode,
+    next_override: _nextOverride,
     resolved_start_time: _resolvedStart,
     resolved_off_time: _resolvedOff,
     clamp_warning: _clampWarning,
     next_run: _nextRun,
     next_run_leg: _nextRunLeg,
     skip_active: _skipActive,
+    override_active: _overrideActive,
     ...rest
   } = draft;
   return { ...rest, name: draft.name.trim() || "Untitled Schedule" };
+}
+
+export function addMinutesHhmm(hhmm: string, deltaMin: number): string {
+  const parsed = parseHhmm(hhmm);
+  if (parsed === null) return hhmm;
+  const wrapped = (((parsed + deltaMin) % 1440) + 1440) % 1440;
+  return formatHhmm(wrapped);
+}
+
+export function formatOverrideBadge(schedule: ScheduleItem, todayIso?: string): string {
+  const ov = schedule.next_override;
+  if (!ov) return "";
+  const fmtDate = (iso: string) => {
+    if (!iso) return "";
+    if (todayIso && iso === todayIso) return "Today";
+    if (todayIso && iso === addDaysIso(todayIso, 1)) return "Tomorrow";
+    return formatShortDate(iso);
+  };
+  if (ov.mode === "off_only") {
+    return `Off at ${ov.off_time} · ${fmtDate(ov.off_date)}`;
+  }
+  const range = ov.off_time ? `${ov.start_time} → ${ov.off_time}` : ov.start_time;
+  return `Moved ${range} · ${fmtDate(ov.start_date)}`;
 }
 
 export function describeSkipAction(schedule: ScheduleItem): string {

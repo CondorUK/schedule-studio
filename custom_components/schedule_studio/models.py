@@ -25,7 +25,9 @@ from .const import (
     MIN_FADE_DURATION,
     MIN_KELVIN_BOUND,
     MIN_SUN_OFFSET,
+    SKIP_MODE_CYCLE,
     SKIP_MODE_NONE,
+    SKIP_MODE_OFF_ONLY,
     TRIGGER_TIME,
     VALID_ACTIONS,
     VALID_FADE_TYPES,
@@ -214,6 +216,63 @@ def generate_schedule_id() -> str:
     return f"sched_{int(time.time() * 1000)}_{uuid.uuid4().hex[:4]}"
 
 
+def normalize_next_override(
+    raw: Any,
+    *,
+    enabled: bool,
+    is_one_off: bool,
+    has_off_time: bool,
+    action: str,
+) -> dict[str, str] | None:
+    """Validate and normalize an optional one-time next-run time override."""
+    if not enabled or is_one_off or not isinstance(raw, Mapping):
+        return None
+    for_date = parse_iso_date(raw.get("for_date"))
+    mode = str(raw.get("mode") or "").strip().lower()
+    if for_date is None or mode not in (SKIP_MODE_CYCLE, SKIP_MODE_OFF_ONLY):
+        return None
+
+    paired = has_off_time and action == ACTION_ON
+    if mode == SKIP_MODE_OFF_ONLY:
+        if not paired:
+            return None
+        off_date = parse_iso_date(raw.get("off_date"))
+        off_time = _opt_hhmm(raw.get("off_time"))
+        if off_date is None or not off_time:
+            return None
+        return {
+            "for_date": for_date.isoformat(),
+            "mode": SKIP_MODE_OFF_ONLY,
+            "start_date": "",
+            "start_time": "",
+            "off_date": off_date.isoformat(),
+            "off_time": off_time,
+        }
+
+    start_date = parse_iso_date(raw.get("start_date"))
+    start_time = _opt_hhmm(raw.get("start_time"))
+    if start_date is None or not start_time:
+        return None
+
+    off_date_str = ""
+    off_time_str = ""
+    if paired:
+        off_date = parse_iso_date(raw.get("off_date"))
+        off_time_str = _opt_hhmm(raw.get("off_time"))
+        if off_date is None or not off_time_str:
+            return None
+        off_date_str = off_date.isoformat()
+
+    return {
+        "for_date": for_date.isoformat(),
+        "mode": SKIP_MODE_CYCLE,
+        "start_date": start_date.isoformat(),
+        "start_time": start_time,
+        "off_date": off_date_str,
+        "off_time": off_time_str,
+    }
+
+
 def normalize_schedule(raw: Mapping[str, Any]) -> dict[str, Any]:
     """Normalize a schedule dict to the v1.0 schema, preserving reserved v1.1+ keys."""
     sched_id = str(raw.get("id") or "").strip() or generate_schedule_id()
@@ -238,6 +297,17 @@ def normalize_schedule(raw: Mapping[str, Any]) -> dict[str, Any]:
         skip_mode = SKIP_MODE_NONE
 
     has_off_time = bool(raw.get("has_off_time", False)) and action == ACTION_ON
+    next_override = normalize_next_override(
+        raw.get("next_override"),
+        enabled=enabled,
+        is_one_off=is_one_off,
+        has_off_time=has_off_time,
+        action=action,
+    )
+    if next_override is not None:
+        skip_date = ""
+        skip_mode = SKIP_MODE_NONE
+
     fade_duration = (
         _clamp_duration(
             raw.get("fade_duration"), MIN_FADE_DURATION, MAX_FADE_DURATION, DEFAULT_FADE_DURATION
@@ -254,6 +324,7 @@ def normalize_schedule(raw: Mapping[str, Any]) -> dict[str, Any]:
         "one_off_date": one_off_date,
         "skip_date": skip_date,
         "skip_mode": skip_mode,
+        "next_override": next_override,
         "trigger_type": trigger_type,
         "time": _opt_hhmm(raw.get("time")) or "18:00",
         "sun_offset": _clamp_int(raw.get("sun_offset"), MIN_SUN_OFFSET, MAX_SUN_OFFSET, 0),

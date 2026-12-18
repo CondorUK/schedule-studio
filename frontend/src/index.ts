@@ -3,10 +3,12 @@ import { customElement, property, state } from "lit/decorators.js";
 import "./card-editor.ts";
 import { renderEditorView } from "./editor-view.ts";
 import {
+  addMinutesHhmm,
   createEmptyDraft,
   describeSkipAction,
   isDraftDirty,
   isSettingsDirty,
+  parseHhmm,
   serializeScheduleForUpsert,
   validateDraft,
   weekdayFromIso,
@@ -54,7 +56,14 @@ export class ScheduleStudioCard extends LitElement {
     actionLabel?: string;
     onAction?: () => void;
   } | null = null;
-  @state() private _skipModal: ScheduleItem | null = null;
+  @state() private _skipModal: {
+    schedule: ScheduleItem;
+    mode: "skip" | "override";
+    startTime: string;
+    offTime: string;
+    isMidCycle: boolean;
+    error: string;
+  } | null = null;
   @state() private _previewModal: { scheduleId: string; leg: "start" | "off" } | null = null;
   @state() private _importModal: Record<string, unknown> | null = null;
   @state() private _purgeModal: { id?: string; name?: string; count: number } | null = null;
@@ -558,7 +567,55 @@ export class ScheduleStudioCard extends LitElement {
     }
 
     if (this._skipModal) {
-      const target = this._skipModal;
+      const m = this._skipModal;
+      const target = m.schedule;
+      const paired = Boolean(target.has_off_time && target.action === "on");
+      const normalStart = target.resolved_start_time ?? target.time;
+      const normalOff = target.resolved_off_time ?? target.off_time;
+      const normalSummary =
+        paired && normalOff ? `${normalStart} → ${normalOff}` : normalStart;
+
+      const nudge = (deltaMin: number) => {
+        if (!this._skipModal) return;
+        if (this._skipModal.isMidCycle) {
+          this._skipModal = {
+            ...this._skipModal,
+            offTime: addMinutesHhmm(this._skipModal.offTime || normalOff || "22:30", deltaMin),
+            error: "",
+          };
+        } else {
+          const nextStart = addMinutesHhmm(this._skipModal.startTime || normalStart, deltaMin);
+          const nextOff =
+            paired && this._skipModal.offTime
+              ? addMinutesHhmm(this._skipModal.offTime, deltaMin)
+              : this._skipModal.offTime;
+          this._skipModal = {
+            ...this._skipModal,
+            startTime: nextStart,
+            offTime: nextOff,
+            error: "",
+          };
+        }
+      };
+
+      const onStartChange = (nextStart: string) => {
+        if (!this._skipModal || !nextStart) return;
+        let nextOff = this._skipModal.offTime;
+        if (paired && nextOff) {
+          const oldS = parseHhmm(this._skipModal.startTime);
+          const newS = parseHhmm(nextStart);
+          if (oldS !== null && newS !== null) {
+            nextOff = addMinutesHhmm(nextOff, newS - oldS);
+          }
+        }
+        this._skipModal = {
+          ...this._skipModal,
+          startTime: nextStart,
+          offTime: nextOff,
+          error: "",
+        };
+      };
+
       return html`
         <div class="ss-modal-backdrop" @click=${() => (this._skipModal = null)}>
           <div
@@ -569,23 +626,215 @@ export class ScheduleStudioCard extends LitElement {
             tabindex="-1"
             @click=${(e: Event) => e.stopPropagation()}
           >
-            <h3 id="ss-modal-title">Skip Next Run?</h3>
-            <p><strong>${target.name}</strong> — ${describeSkipAction(target)}</p>
-            <div class="ss-modal-actions">
-              <button type="button" class="ss-btn" @click=${() => (this._skipModal = null)}>
-                Cancel
+            <h3 id="ss-modal-title">Next Run — ${target.name}</h3>
+
+            <div class="ss-seg equal">
+              <button
+                type="button"
+                class="ss-seg-btn ${m.mode === "skip" ? "active amber" : ""}"
+                @click=${() => {
+                  this._skipModal = { ...m, mode: "skip", error: "" };
+                }}
+              >
+                <ha-icon icon="mdi:skip-next-circle-outline"></ha-icon>
+                <span>Skip Next</span>
               </button>
               <button
                 type="button"
-                class="ss-btn amber"
-                @click=${async () => {
-                  this._skipModal = null;
-                  await this._send({ type: "schedule_studio/skip_next", schedule_id: target.id });
+                class="ss-seg-btn ${m.mode === "override" ? "active" : ""}"
+                @click=${() => {
+                  this._skipModal = { ...m, mode: "override", error: "" };
                 }}
               >
-                Confirm Skip
+                <ha-icon icon="mdi:clock-edit-outline"></ha-icon>
+                <span>Move Once</span>
               </button>
             </div>
+
+            ${m.mode === "skip"
+              ? html`
+                  <p>${describeSkipAction(target)}</p>
+                  <div class="ss-modal-actions">
+                    <button type="button" class="ss-btn" @click=${() => (this._skipModal = null)}>
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      class="ss-btn amber"
+                      ?disabled=${this._busy}
+                      @click=${async () => {
+                        this._skipModal = null;
+                        await this._withBusy(async () => {
+                          const res = await this._send({
+                            type: "schedule_studio/skip_next",
+                            schedule_id: target.id,
+                          });
+                          if (res) {
+                            this._showToast("info", `Skipped next run of "${target.name}".`, {
+                              label: "Undo",
+                              onClick: () =>
+                                void this._send({
+                                  type: "schedule_studio/clear_skip",
+                                  schedule_id: target.id,
+                                }),
+                            });
+                          }
+                        });
+                      }}
+                    >
+                      Confirm Skip
+                    </button>
+                  </div>
+                `
+              : html`
+                  <div class="ss-nudge-row">
+                    ${(
+                      [
+                        [15, "+15m"],
+                        [30, "+30m"],
+                        [60, "+1h"],
+                        [120, "+2h"],
+                      ] as const
+                    ).map(
+                      ([mins, lbl]) => html`
+                        <button
+                          type="button"
+                          class="ss-btn sm"
+                          @click=${() => nudge(mins)}
+                        >
+                          ${lbl}
+                        </button>
+                      `,
+                    )}
+                  </div>
+
+                  ${m.isMidCycle
+                    ? html`
+                        <div class="ed-field">
+                          <label for="ss-ov-off">One-Time Auto-Off Time</label>
+                          <input
+                            id="ss-ov-off"
+                            class="ed-input"
+                            type="time"
+                            .value=${m.offTime}
+                            @change=${(e: Event) => {
+                              const val = (e.target as HTMLInputElement).value;
+                              if (val && this._skipModal) {
+                                this._skipModal = { ...this._skipModal, offTime: val, error: "" };
+                              }
+                            }}
+                          />
+                        </div>
+                      `
+                    : html`
+                        <div class="${paired ? "ed-two-col" : ""}">
+                          <div class="ed-field">
+                            <label for="ss-ov-start">One-Time Start</label>
+                            <input
+                              id="ss-ov-start"
+                              class="ed-input"
+                              type="time"
+                              .value=${m.startTime}
+                              @change=${(e: Event) =>
+                                onStartChange((e.target as HTMLInputElement).value)}
+                            />
+                          </div>
+                          ${paired
+                            ? html`
+                                <div class="ed-field">
+                                  <label for="ss-ov-off">One-Time Auto-Off</label>
+                                  <input
+                                    id="ss-ov-off"
+                                    class="ed-input"
+                                    type="time"
+                                    .value=${m.offTime}
+                                    @change=${(e: Event) => {
+                                      const val = (e.target as HTMLInputElement).value;
+                                      if (val && this._skipModal) {
+                                        this._skipModal = {
+                                          ...this._skipModal,
+                                          offTime: val,
+                                          error: "",
+                                        };
+                                      }
+                                    }}
+                                  />
+                                </div>
+                              `
+                            : nothing}
+                        </div>
+                      `}
+
+                  <div class="ss-modal-preview">
+                    ${m.isMidCycle
+                      ? html`
+                          Auto-Off moves once to <strong>${m.offTime}</strong>, then returns to
+                          normal (<strong>${normalOff}</strong>).
+                        `
+                      : html`
+                          Runs once at
+                          <strong>${paired ? `${m.startTime} → ${m.offTime}` : m.startTime}</strong>,
+                          then returns to normal (<strong>${normalSummary}</strong>).
+                        `}
+                  </div>
+
+                  ${m.error
+                    ? html`
+                        <div class="ed-validation-msg" role="alert">
+                          <ha-icon icon="mdi:alert-circle-outline"></ha-icon>
+                          <span>${m.error}</span>
+                        </div>
+                      `
+                    : nothing}
+
+                  <div class="ss-modal-actions">
+                    <button type="button" class="ss-btn" @click=${() => (this._skipModal = null)}>
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      class="ss-btn primary"
+                      ?disabled=${this._busy}
+                      @click=${async () => {
+                        if (!this.hass?.connection || this._busy) return;
+                        this._busy = true;
+                        try {
+                          const payload: Record<string, unknown> = {
+                            type: "schedule_studio/override_next",
+                            schedule_id: target.id,
+                          };
+                          if (m.isMidCycle) {
+                            payload.off_time = m.offTime;
+                          } else {
+                            payload.start_time = m.startTime;
+                            if (paired) payload.off_time = m.offTime;
+                          }
+                          await this.hass.connection.sendMessagePromise(payload);
+                          this._skipModal = null;
+                          this._showToast("info", `Moved "${target.name}" once.`, {
+                            label: "Undo",
+                            onClick: () =>
+                              void this._send({
+                                type: "schedule_studio/clear_override",
+                                schedule_id: target.id,
+                              }),
+                          });
+                        } catch (err) {
+                          if (this._skipModal) {
+                            this._skipModal = {
+                              ...this._skipModal,
+                              error: this._errText(err),
+                            };
+                          }
+                        } finally {
+                          this._busy = false;
+                        }
+                      }}
+                    >
+                      ${this._busy ? "Applying…" : "Apply Once"}
+                    </button>
+                  </div>
+                `}
           </div>
         </div>
       `;
@@ -1054,12 +1303,32 @@ export class ScheduleStudioCard extends LitElement {
                             enabled: !sched.enabled,
                           }),
                         onRequestSkip: (sched) => {
-                          this._skipModal = sched;
+                          const isMidCycle =
+                            sched.next_run_leg === "off" &&
+                            Boolean(sched.has_off_time) &&
+                            sched.action === "on";
+                          this._skipModal = {
+                            schedule: sched,
+                            mode: "skip",
+                            startTime: sched.resolved_start_time ?? sched.time,
+                            offTime: sched.resolved_off_time ?? sched.off_time ?? "22:30",
+                            isMidCycle,
+                            error: "",
+                          };
                         },
                         onClearSkip: (sched) =>
                           void this._send({
                             type: "schedule_studio/clear_skip",
                             schedule_id: sched.id,
+                          }),
+                        onClearOverride: (sched) =>
+                          void this._send({
+                            type: "schedule_studio/clear_override",
+                            schedule_id: sched.id,
+                          }).then((res) => {
+                            if (res) {
+                              this._showToast("info", `Reverted "${sched.name}" to normal.`);
+                            }
                           }),
                         onToggleDeletedDrawer: () => {
                           this._deletedOpen = !this._deletedOpen;

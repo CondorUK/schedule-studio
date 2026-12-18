@@ -11,13 +11,17 @@ from homeassistant.core import CALLBACK_TYPE, HomeAssistant
 from homeassistant.helpers.event import async_track_time_change
 from homeassistant.util import dt as dt_util
 
-from .const import ACTION_OFF, ACTION_ON, EVENT_TRIGGERED, WEEKDAYS
+from .const import ACTION_OFF, ACTION_ON, EVENT_TRIGGERED, SKIP_MODE_CYCLE, WEEKDAYS
 from .fade_engine import FadeEngine
-from .models import parse_iso_date
+from .models import parse_hhmm, parse_iso_date
 from .skip_utils import (
+    build_override_target,
     compute_skip_target,
     is_off_skipped,
+    is_off_suppressed_by_override,
     is_start_skipped,
+    is_start_suppressed_by_override,
+    should_clear_override,
     should_clear_skip,
 )
 from .store import ScheduleStore
@@ -133,13 +137,17 @@ class ScheduleStudioScheduler:
         return retired_ids
 
     async def async_clear_expired_skips(self, now: datetime | None = None) -> list[str]:
-        """Auto-clear any active skips whose skipped cycle has already finished."""
+        """Auto-clear any active skips or one-time overrides whose cycles have finished."""
         now_local = dt_util.as_local(now or dt_util.now())
         cleared_ids: list[str] = []
         for sched in list(self._store.schedules):
             if should_clear_skip(self._hass, sched, now_local, self._sun_cache):
                 await self._store.async_clear_skip(sched["id"])
                 cleared_ids.append(sched["id"])
+            if should_clear_override(self._hass, sched, now_local, self._sun_cache):
+                await self._store.async_clear_override(sched["id"])
+                if sched["id"] not in cleared_ids:
+                    cleared_ids.append(sched["id"])
         return cleared_ids
 
     async def async_handle_tick(self, now: datetime) -> None:
@@ -171,6 +179,8 @@ class ScheduleStudioScheduler:
                     await self._async_log_run(sched, leg="start", now=now_local, skipped=True)
                     if off_res is None:
                         await self._store.async_clear_skip(sched_id)
+                elif not is_one_off and is_start_suppressed_by_override(sched, today):
+                    pass
                 else:
                     # CRITICAL INVARIANT: await execution dispatch BEFORE retiring a One-Off
                     await self._async_dispatch_leg(sched, leg="start", now=now_local)
@@ -210,6 +220,10 @@ class ScheduleStudioScheduler:
                     if not is_one_off and is_off_skipped(sched, today, is_overnight=is_overnight):
                         await self._async_log_run(sched, leg="off", now=now_local, skipped=True)
                         await self._store.async_clear_skip(sched_id)
+                    elif not is_one_off and is_off_suppressed_by_override(
+                        sched, today, is_overnight=is_overnight
+                    ):
+                        pass
                     else:
                         # CRITICAL INVARIANT: await execution dispatch BEFORE retiring a One-Off
                         await self._async_dispatch_leg(sched, leg="off", now=now_local)
@@ -218,6 +232,26 @@ class ScheduleStudioScheduler:
                                 sched_id,
                                 reason=f"Completed {_format_label_dt(now_local)}",
                             )
+
+            # 3. Active one-time time override legs (recurring schedules only)
+            ov = sched.get("next_override")
+            if not is_one_off and isinstance(ov, Mapping):
+                today_iso = today.isoformat()
+                if (
+                    ov.get("mode") == SKIP_MODE_CYCLE
+                    and ov.get("start_date") == today_iso
+                    and parse_hhmm(ov.get("start_time")) == now_min
+                ):
+                    await self._async_dispatch_leg(
+                        sched, leg="start", now=now_local, overridden=True
+                    )
+                if (
+                    ov.get("off_date") == today_iso
+                    and parse_hhmm(ov.get("off_time")) == now_min
+                    and sched.get("action") == ACTION_ON
+                    and sched.get("has_off_time")
+                ):
+                    await self._async_dispatch_leg(sched, leg="off", now=now_local, overridden=True)
 
         await self.async_clear_expired_skips(now_local)
 
@@ -230,6 +264,7 @@ class ScheduleStudioScheduler:
         shadow: bool = False,
         skipped: bool = False,
         force_preview: bool = False,
+        overridden: bool = False,
     ) -> str:
         action = str(schedule.get("action") or ACTION_ON) if leg == "start" else ACTION_OFF
         await self._store.async_append_run_log(
@@ -243,6 +278,7 @@ class ScheduleStudioScheduler:
                 "shadow": shadow,
                 "skipped": skipped,
                 "force_preview": force_preview,
+                "overridden": overridden,
             }
         )
         return action
@@ -254,11 +290,17 @@ class ScheduleStudioScheduler:
         leg: str,
         now: datetime,
         force_preview: bool = False,
+        overridden: bool = False,
     ) -> Any:
         """Dispatch a schedule leg (honoring Shadow Mode unless force_preview=True)."""
         shadow = self._is_shadow_mode() and not force_preview
         action = await self._async_log_run(
-            schedule, leg=leg, now=now, shadow=shadow, force_preview=force_preview
+            schedule,
+            leg=leg,
+            now=now,
+            shadow=shadow,
+            force_preview=force_preview,
+            overridden=overridden,
         )
 
         self._hass.bus.async_fire(
@@ -271,6 +313,7 @@ class ScheduleStudioScheduler:
                 "entities": list(schedule.get("entities") or []),
                 "shadow_mode": shadow,
                 "force_preview": force_preview,
+                "overridden": overridden,
             },
         )
 
@@ -315,6 +358,28 @@ class ScheduleStudioScheduler:
             raise ValueError(f"Schedule '{schedule_id}' is not eligible for Skip Next Run")
         return await self._store.async_set_skip(schedule_id, target[0], target[1])
 
+    async def async_override_next(
+        self,
+        schedule_id: str,
+        *,
+        start_time: str | None = None,
+        off_time: str | None = None,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Compute and persist a one-time time override for an enabled recurring schedule."""
+        sched = self._store.get_schedule(schedule_id)
+        if sched is None:
+            raise KeyError(f"Schedule not found: {schedule_id}")
+        override = build_override_target(
+            self._hass,
+            sched,
+            now or dt_util.now(),
+            start_time=start_time,
+            off_time=off_time,
+            sun_cache=self._sun_cache,
+        )
+        return await self._store.async_set_override(schedule_id, override)
+
     async def async_restore_schedule(
         self, schedule_id: str, *, now: datetime | None = None
     ) -> dict[str, Any]:
@@ -353,7 +418,13 @@ class ScheduleStudioScheduler:
         candidates: list[tuple[datetime, str]] = []
         start_res = resolve_schedule_start(self._hass, schedule, cand_date, self._sun_cache)
 
-        if include_start and (not check_skips or not is_start_skipped(schedule, cand_date)):
+        if include_start and (
+            not check_skips
+            or (
+                not is_start_skipped(schedule, cand_date)
+                and not is_start_suppressed_by_override(schedule, cand_date)
+            )
+        ):
             start_dt = _combine_local(cand_date, start_res.minutes)
             if start_dt > now_local:
                 candidates.append((start_dt, "start"))
@@ -368,7 +439,13 @@ class ScheduleStudioScheduler:
                 else off_res
             )
             if off_actual is not None and (
-                not check_skips or not is_off_skipped(schedule, off_date, is_overnight=is_overnight)
+                not check_skips
+                or (
+                    not is_off_skipped(schedule, off_date, is_overnight=is_overnight)
+                    and not is_off_suppressed_by_override(
+                        schedule, off_date, is_overnight=is_overnight
+                    )
+                )
             ):
                 off_dt = _combine_local(off_date, off_actual.minutes)
                 if off_dt > now_local:
@@ -400,6 +477,22 @@ class ScheduleStudioScheduler:
             return None
 
         candidates: list[tuple[datetime, str]] = []
+        ov = schedule.get("next_override")
+        if isinstance(ov, Mapping):
+            if ov.get("mode") == SKIP_MODE_CYCLE:
+                s_date = parse_iso_date(ov.get("start_date"))
+                s_min = parse_hhmm(ov.get("start_time"))
+                if s_date is not None and s_min is not None:
+                    s_dt = _combine_local(s_date, s_min)
+                    if s_dt > now_local:
+                        candidates.append((s_dt, "start"))
+            o_date = parse_iso_date(ov.get("off_date"))
+            o_min = parse_hhmm(ov.get("off_time"))
+            if o_date is not None and o_min is not None:
+                o_dt = _combine_local(o_date, o_min)
+                if o_dt > now_local:
+                    candidates.append((o_dt, "off"))
+
         # Search up to 14 days so even a skipped weekly schedule finds its following run
         for offset in range(-1, 15):
             cand_date = today + timedelta(days=offset)

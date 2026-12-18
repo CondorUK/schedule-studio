@@ -609,6 +609,10 @@ export const studioStyles = css`
     background: rgba(var(--ss-amber-rgb), 0.22);
     color: color-mix(in srgb, rgb(var(--ss-amber-rgb)) 82%, var(--primary-text-color));
   }
+  .sc-skip-btn.override-active {
+    background: rgba(var(--ss-primary-rgb), 0.2);
+    color: rgb(var(--ss-primary-rgb));
+  }
 
   .sc-drawer {
     margin-top: 12px;
@@ -1361,7 +1365,7 @@ export const studioStyles = css`
   }
   .ss-modal {
     width: 100%;
-    max-width: 400px;
+    max-width: 430px;
     border-radius: 18px;
     background: var(--card-background-color);
     color: var(--primary-text-color);
@@ -1371,6 +1375,20 @@ export const studioStyles = css`
     display: flex;
     flex-direction: column;
     gap: 12px;
+  }
+  .ss-modal-preview {
+    padding: 10px 12px;
+    border-radius: 12px;
+    background: rgba(var(--ss-primary-rgb), 0.1);
+    color: var(--primary-text-color);
+    font-size: 0.82rem;
+    line-height: 1.4;
+    font-variant-numeric: tabular-nums;
+  }
+  .ss-nudge-row {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
   }
   .ss-modal h3 {
     margin: 0;

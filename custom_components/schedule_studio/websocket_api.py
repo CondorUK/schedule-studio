@@ -137,6 +137,7 @@ async def ws_duplicate_schedule(
     dup["name"] = f"{src['name']} (Copy)"
     dup["skip_date"] = ""
     dup["skip_mode"] = ""
+    dup["next_override"] = None
     saved = await rt.store.async_upsert_schedule(dup)
     connection.send_result(msg["id"], {"schedule": saved})
 
@@ -208,6 +209,61 @@ async def ws_clear_skip(
         return
     try:
         updated = await rt.store.async_clear_skip(msg["schedule_id"])
+    except KeyError:
+        connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "Schedule not found")
+        return
+    connection.send_result(msg["id"], {"schedule": updated})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/override_next",
+        vol.Required("schedule_id"): str,
+        vol.Optional("start_time"): vol.Any(None, str),
+        vol.Optional("off_time"): vol.Any(None, str),
+    }
+)
+@websocket_api.async_response
+async def ws_override_next(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Apply a one-time next-run time override on a recurring schedule (all household roles)."""
+    if (rt := _get_rt(hass, connection, msg["id"])) is None:
+        return
+    try:
+        updated = await rt.scheduler.async_override_next(
+            msg["schedule_id"],
+            start_time=msg.get("start_time"),
+            off_time=msg.get("off_time"),
+        )
+    except KeyError:
+        connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "Schedule not found")
+        return
+    except ValueError as err:
+        connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, str(err))
+        return
+    connection.send_result(msg["id"], {"schedule": updated})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/clear_override",
+        vol.Required("schedule_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_clear_override(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Clear an active one-time time override on a schedule (all household roles)."""
+    if (rt := _get_rt(hass, connection, msg["id"])) is None:
+        return
+    try:
+        updated = await rt.store.async_clear_override(msg["schedule_id"])
     except KeyError:
         connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "Schedule not found")
         return
@@ -419,6 +475,8 @@ _ALL_COMMANDS = (
     ws_set_enabled,
     ws_skip_next,
     ws_clear_skip,
+    ws_override_next,
+    ws_clear_override,
     ws_soft_delete_schedule,
     ws_restore_schedule,
     ws_run_schedule,

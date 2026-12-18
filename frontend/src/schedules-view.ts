@@ -2,6 +2,7 @@ import { html, nothing, type TemplateResult } from "lit";
 import {
   bucketSchedules,
   formatFadeDuration,
+  formatOverrideBadge,
   formatShortDate,
   getEffectiveFadeDuration,
   kelvinToRgb,
@@ -14,6 +15,7 @@ export interface SchedulesCallbacks {
   onToggleEnabled: (schedule: ScheduleItem) => void;
   onRequestSkip: (schedule: ScheduleItem) => void;
   onClearSkip: (schedule: ScheduleItem) => void;
+  onClearOverride: (schedule: ScheduleItem) => void;
   onToggleDeletedDrawer: () => void;
   onToggleLogDrawer: () => void;
   onRestoreDeleted: (scheduleId: string) => void;
@@ -151,6 +153,9 @@ export function renderSchedulesView(
                             ${sched.skip_active
                               ? html`<span class="sc-pill amber">Skipped ${formatShortDate(sched.skip_date)}</span>`
                               : nothing}
+                            ${sched.override_active && sched.next_override
+                              ? html`<span class="sc-pill">${formatOverrideBadge(sched, state.sun_times.date)}</span>`
+                              : nothing}
                             ${sched.clamp_warning
                               ? html`<span class="sc-pill amber">Clamp warning</span>`
                               : nothing}
@@ -167,21 +172,38 @@ export function renderSchedulesView(
                         ${canSkip
                           ? html`
                               <button
-                                class="sc-skip-btn ${sched.skip_active ? "active" : ""}"
-                                title=${sched.skip_active ? "Clear skip" : "Skip next run"}
-                                aria-label=${`${sched.skip_active ? "Clear skip for" : "Skip next run of"} ${sched.name}`}
+                                class="sc-skip-btn ${sched.skip_active
+                                  ? "active"
+                                  : sched.override_active
+                                    ? "override-active"
+                                    : ""}"
+                                title=${sched.skip_active
+                                  ? "Clear skip"
+                                  : sched.override_active
+                                    ? "Revert one-time move"
+                                    : "Skip or move next run"}
+                                aria-label=${sched.skip_active
+                                  ? `Clear skip for ${sched.name}`
+                                  : sched.override_active
+                                    ? `Revert one-time override for ${sched.name}`
+                                    : `Skip or move next run of ${sched.name}`}
                                 @click=${(e: Event) => {
                                   e.stopPropagation();
                                   if (sched.skip_active) cb.onClearSkip(sched);
+                                  else if (sched.override_active) cb.onClearOverride(sched);
                                   else cb.onRequestSkip(sched);
                                 }}
                               >
                                 <ha-icon
                                   icon=${sched.skip_active
                                     ? "mdi:calendar-check"
-                                    : "mdi:skip-next-circle-outline"}
+                                    : sched.override_active
+                                      ? "mdi:clock-check-outline"
+                                      : "mdi:clock-edit-outline"}
                                 ></ha-icon>
-                                ${sched.skip_active ? html`<span>Undo</span>` : nothing}
+                                ${sched.skip_active || sched.override_active
+                                  ? html`<span>Undo</span>`
+                                  : nothing}
                               </button>
                             `
                           : nothing}
@@ -288,6 +310,7 @@ export function renderSchedulesView(
                           <span class="sc-meta"> · ${entry.leg}/${entry.action}</span>
                           ${entry.shadow ? html`<span class="sc-pill amber">Shadow</span>` : nothing}
                           ${entry.skipped ? html`<span class="sc-pill">Skipped</span>` : nothing}
+                          ${entry.overridden ? html`<span class="sc-pill">One-time</span>` : nothing}
                         </div>
                         <span class="sc-meta">${formatLogTime(entry.timestamp)}</span>
                       </div>

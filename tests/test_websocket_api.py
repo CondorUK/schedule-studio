@@ -269,3 +269,65 @@ async def test_ws_get_state_includes_per_day_sun_times_for_upcoming_week(
         "sunrise": "06:57",
         "sunset": "17:02",
     }
+
+
+async def test_ws_override_next_and_service_allowed_for_toggle_skip_only(
+    hass: HomeAssistant, hass_ws_client: Any
+) -> None:
+    await hass.config.async_set_time_zone("UTC")
+    entry = await _setup_entry(hass, non_admin_role=ROLE_TOGGLE_SKIP_ONLY)
+    await entry.runtime_data.store.async_upsert_schedule(
+        {
+            "id": "ov1",
+            "name": "Morning",
+            "days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+            "time": "07:00",
+            "has_off_time": True,
+            "off_time": "08:30",
+        }
+    )
+    member = await _make_ws_for_user(hass, hass_ws_client, is_admin=False)
+
+    # Non-admin toggle_skip_only user can set and clear a one-time override
+    with patch(
+        "custom_components.schedule_studio.scheduler.dt_util.now",
+        return_value=datetime(2026, 12, 4, 22, 0, tzinfo=UTC),
+    ):
+        await member.send_json_auto_id(
+            {
+                "type": f"{DOMAIN}/override_next",
+                "schedule_id": "ov1",
+                "start_time": "08:15",
+                "off_time": "09:45",
+            }
+        )
+        res = await member.receive_json()
+    assert res["success"] is True
+    assert res["result"]["schedule"]["next_override"]["start_time"] == "08:15"
+    assert res["result"]["schedule"]["next_override"]["off_time"] == "09:45"
+
+    await member.send_json_auto_id({"type": f"{DOMAIN}/get_state"})
+    state_res = await member.receive_json()
+    ov_sched = next(s for s in state_res["result"]["schedules"] if s["id"] == "ov1")
+    assert ov_sched["override_active"] is True
+
+    await member.send_json_auto_id({"type": f"{DOMAIN}/clear_override", "schedule_id": "ov1"})
+    cleared = await member.receive_json()
+    assert cleared["success"] is True
+    assert cleared["result"]["schedule"]["next_override"] is None
+
+    # HA service schedule_studio.override_next also works
+    with patch(
+        "custom_components.schedule_studio.scheduler.dt_util.now",
+        return_value=datetime(2026, 12, 4, 22, 0, tzinfo=UTC),
+    ):
+        await hass.services.async_call(
+            DOMAIN,
+            "override_next",
+            {"schedule_id": "ov1", "start_time": "08:30"},
+            blocking=True,
+        )
+    sched = entry.runtime_data.store.get_schedule("ov1")
+    assert sched is not None
+    assert sched["next_override"]["start_time"] == "08:30"
+    assert sched["next_override"]["off_time"] == "10:00"

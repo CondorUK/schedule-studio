@@ -92,6 +92,27 @@ skip_next:
       selector:
         text:
 
+override_next:
+  name: Override next run time
+  description: Move the next occurrence (or remaining Auto-Off leg if mid-cycle) of an enabled recurring schedule to a one-time time, then return to normal automatically.
+  fields:
+    schedule_id:
+      name: Schedule ID
+      description: The unique ID of the recurring schedule to override.
+      required: true
+      selector:
+        text:
+    start_time:
+      name: Start time (HH:MM)
+      description: One-time replacement Start time (required when the schedule has not started yet).
+      selector:
+        text:
+    off_time:
+      name: Auto-Off time (HH:MM)
+      description: One-time replacement Auto-Off time (required when mid-cycle; optional for paired Start moves — defaults to preserving duration).
+      selector:
+        text:
+
 cancel_fade:
   name: Cancel fade
   description: Cancel one or all currently running Schedule Studio smooth fades.

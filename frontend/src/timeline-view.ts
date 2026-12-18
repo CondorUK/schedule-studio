@@ -101,6 +101,9 @@ export function renderTimelineView(
                         ${bar.oneOffLabel
                           ? html` <span class="sc-pill">${bar.oneOffLabel}</span>`
                           : nothing}
+                        ${bar.isOneTimeOverride
+                          ? html` <span class="sc-pill">One-time</span>`
+                          : nothing}
                         ${bar.isOvernightTail
                           ? html` <span class="sc-meta">(overnight)</span>`
                           : nothing}

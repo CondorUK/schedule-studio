@@ -4,14 +4,20 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime
 
+import pytest
 from homeassistant.core import HomeAssistant
 
 from custom_components.schedule_studio.models import normalize_schedule
 from custom_components.schedule_studio.skip_utils import (
+    build_override_target,
     compute_skip_target,
     is_off_skipped,
+    is_off_suppressed_by_override,
     is_start_skipped,
+    is_start_suppressed_by_override,
+    preserve_override_on_save,
     preserve_skip_on_save,
+    should_clear_override,
     should_clear_skip,
 )
 
@@ -135,3 +141,104 @@ def test_preserve_skip_on_save_rules() -> None:
             {"enabled": False, "days": ["mon", "tue"], "has_off_time": True, "off_time": "22:00"}
         ),
     ) == ("", "")
+
+
+async def test_override_target_cycle_early_late_past_and_mid_cycle_midnight(
+    hass: HomeAssistant,
+) -> None:
+    await hass.config.async_set_time_zone("UTC")
+    morning = normalize_schedule(
+        {
+            "days": ["fri", "sat"],
+            "time": "07:00",
+            "has_off_time": True,
+            "off_time": "08:30",
+        }
+    )
+    # Friday 22:00 -> next cycle is Saturday 2026-12-05; lie-in to 08:30 preserves 90m duration -> 10:00
+    ov = build_override_target(hass, morning, _utc(2026, 12, 4, 22, 0), start_time="08:30")
+    assert ov == {
+        "for_date": "2026-12-05",
+        "mode": "cycle",
+        "start_date": "2026-12-05",
+        "start_time": "08:30",
+        "off_date": "2026-12-05",
+        "off_time": "10:00",
+    }
+
+    # Explicit off_time overrides auto-duration
+    ov_custom = build_override_target(
+        hass, morning, _utc(2026, 12, 4, 22, 0), start_time="08:00", off_time="08:30"
+    )
+    assert ov_custom["off_time"] == "08:30"
+
+    # Moving earlier on tomorrow's cycle (07:00 -> 06:15) is valid
+    ov_early = build_override_target(
+        hass, morning, _utc(2026, 12, 4, 22, 0), start_time="06:15", off_time="07:45"
+    )
+    assert ov_early["start_date"] == "2026-12-05"
+    assert ov_early["start_time"] == "06:15"
+
+    # Past time on today's cycle is rejected
+    with pytest.raises(ValueError, match="already passed"):
+        build_override_target(hass, morning, _utc(2026, 12, 5, 6, 40), start_time="06:30")
+
+    # Mid-cycle Auto-Off push across midnight (Fri 17:30 -> 22:30, at 21:45 push to 00:30 Sat)
+    evening = normalize_schedule(
+        {
+            "days": ["fri", "sat"],
+            "time": "17:30",
+            "has_off_time": True,
+            "off_time": "22:30",
+        }
+    )
+    ov_late = build_override_target(hass, evening, _utc(2026, 12, 4, 21, 45), off_time="00:30")
+    assert ov_late == {
+        "for_date": "2026-12-04",
+        "mode": "off_only",
+        "start_date": "",
+        "start_time": "",
+        "off_date": "2026-12-05",
+        "off_time": "00:30",
+    }
+
+
+async def test_override_auto_clear_and_save_preservation(hass: HomeAssistant) -> None:
+    await hass.config.async_set_time_zone("UTC")
+    # Early move (normal 07:00, moved earlier to 06:15) MUST NOT clear until strictly after 07:00!
+    early_sched = normalize_schedule(
+        {
+            "days": ["sat"],
+            "time": "07:00",
+            "has_off_time": False,
+            "next_override": {
+                "for_date": "2026-12-05",
+                "mode": "cycle",
+                "start_date": "2026-12-05",
+                "start_time": "06:15",
+                "off_date": "",
+                "off_time": "",
+            },
+        }
+    )
+    assert is_start_suppressed_by_override(early_sched, date(2026, 12, 5)) is True
+    assert is_off_suppressed_by_override(early_sched, date(2026, 12, 5), is_overnight=False) is True
+    assert should_clear_override(hass, early_sched, _utc(2026, 12, 5, 6, 16)) is False
+    assert should_clear_override(hass, early_sched, _utc(2026, 12, 5, 7, 0)) is False
+    assert should_clear_override(hass, early_sched, _utc(2026, 12, 5, 7, 1)) is True
+
+    # Editing brightness preserves override; editing permanent time clears it
+    assert (
+        preserve_override_on_save(
+            early_sched,
+            normalize_schedule({"days": ["sat"], "time": "07:00", "brightness": 50}),
+        )
+        is not None
+    )
+    assert (
+        preserve_override_on_save(
+            early_sched,
+            normalize_schedule({"days": ["sat"], "time": "07:30"}),
+        )
+        is None
+    )

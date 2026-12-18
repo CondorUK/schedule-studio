@@ -352,3 +352,106 @@ async def test_scheduler_start_and_stop_lifecycle(hass: HomeAssistant) -> None:
     scheduler.async_stop()
     assert scheduler._unsub_minute is None
     assert scheduler._unsub_daily is None
+
+
+async def test_one_time_override_lie_in_early_move_and_mid_cycle_push(hass: HomeAssistant) -> None:
+    await hass.config.async_set_time_zone("UTC")
+    calls = _register_services(hass)
+    hass.states.async_set("switch.lamp", STATE_OFF)
+
+    store = ScheduleStore(hass)
+    await store.async_load()
+    rescue = FadeRescueManager(hass, store)
+    scheduler = ScheduleStudioScheduler(hass, store, FadeEngine(hass, rescue))
+
+    # 1. Lie-in on paired schedule: normal Sat 07:00 -> 08:30 moved to 08:30 -> 10:00
+    await store.async_upsert_schedule(
+        {
+            "id": "wake",
+            "name": "Wake",
+            "days": ["sat", "sun"],
+            "time": "07:00",
+            "has_off_time": True,
+            "off_time": "08:30",
+            "fade_type": "fast",
+            "entities": ["switch.lamp"],
+        }
+    )
+    await scheduler.async_override_next(
+        "wake", start_time="08:30", off_time="10:00", now=_utc(2026, 12, 4, 22, 0)
+    )
+    nxt = scheduler.get_schedule_next_run(
+        store.get_schedule("wake"),
+        now=_utc(2026, 12, 4, 22, 0),  # type: ignore[arg-type]
+    )
+    assert nxt is not None and nxt[0] == _utc(2026, 12, 5, 8, 30) and nxt[1] == "start"
+
+    # Normal 07:00 is silently suppressed (no service call, no fake 'skipped' log)
+    await scheduler.async_handle_tick(_utc(2026, 12, 5, 7, 0))
+    assert calls == []
+    assert store.run_log == []
+
+    # Moved 08:30 fires Start (and normal 08:30 Off is suppressed!)
+    await scheduler.async_handle_tick(_utc(2026, 12, 5, 8, 30))
+    assert calls == [("switch", "turn_on", {"entity_id": "switch.lamp"})]
+    assert store.run_log[0]["overridden"] is True
+    assert store.run_log[0]["leg"] == "start"
+    calls.clear()
+
+    # Moved 10:00 fires Auto-Off; 10:01 auto-clears override so Sunday runs normally at 07:00
+    await scheduler.async_handle_tick(_utc(2026, 12, 5, 10, 0))
+    assert calls == [("switch", "turn_off", {"entity_id": "switch.lamp"})]
+    assert store.run_log[0]["overridden"] is True
+    assert store.run_log[0]["leg"] == "off"
+    calls.clear()
+
+    await scheduler.async_handle_tick(_utc(2026, 12, 5, 10, 1))
+    assert store.get_schedule("wake")["next_override"] is None  # type: ignore[index]
+
+    await scheduler.async_handle_tick(_utc(2026, 12, 6, 7, 0))
+    assert calls == [("switch", "turn_on", {"entity_id": "switch.lamp"})]
+    assert store.run_log[0]["overridden"] is False
+    calls.clear()
+
+    # 2. Early move (unpaired Sun 18:00 moved earlier to 17:15) must NOT double-fire at 18:00
+    await store.async_upsert_schedule(
+        {
+            "id": "early",
+            "name": "Early",
+            "days": ["sun"],
+            "time": "18:00",
+            "has_off_time": False,
+            "fade_type": "fast",
+            "entities": ["switch.lamp"],
+        }
+    )
+    await scheduler.async_override_next("early", start_time="17:15", now=_utc(2026, 12, 6, 16, 0))
+    await scheduler.async_handle_tick(_utc(2026, 12, 6, 17, 15))
+    assert len(calls) == 1
+    assert store.get_schedule("early")["next_override"] is not None  # type: ignore[index]
+    calls.clear()
+    await scheduler.async_handle_tick(_utc(2026, 12, 6, 18, 0))
+    assert calls == []
+    await scheduler.async_handle_tick(_utc(2026, 12, 6, 18, 1))
+    assert store.get_schedule("early")["next_override"] is None  # type: ignore[index]
+
+    # 3. Mid-cycle Auto-Off push past midnight (Sun 19:00 -> 22:30, at 21:30 push to Mon 00:30)
+    await store.async_upsert_schedule(
+        {
+            "id": "eve",
+            "name": "Eve",
+            "days": ["sun"],
+            "time": "19:00",
+            "has_off_time": True,
+            "off_time": "22:30",
+            "fade_type": "fast",
+            "entities": ["switch.lamp"],
+        }
+    )
+    await scheduler.async_override_next("eve", off_time="00:30", now=_utc(2026, 12, 6, 21, 30))
+    await scheduler.async_handle_tick(_utc(2026, 12, 6, 22, 30))
+    assert calls == []
+    await scheduler.async_handle_tick(_utc(2026, 12, 7, 0, 30))
+    assert calls == [("switch", "turn_off", {"entity_id": "switch.lamp"})]
+    await scheduler.async_handle_tick(_utc(2026, 12, 7, 0, 31))
+    assert store.get_schedule("eve")["next_override"] is None  # type: ignore[index]

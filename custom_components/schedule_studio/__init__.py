@@ -69,11 +69,13 @@ _DATA_LISTENERS = "listeners"
 SERVICE_RUN_SCHEDULE = "run_schedule"
 SERVICE_SMOOTH_FADE = "smooth_fade"
 SERVICE_SKIP_NEXT = "skip_next"
+SERVICE_OVERRIDE_NEXT = "override_next"
 SERVICE_CANCEL_FADE = "cancel_fade"
 _ALL_SERVICES = (
     SERVICE_RUN_SCHEDULE,
     SERVICE_SMOOTH_FADE,
     SERVICE_SKIP_NEXT,
+    SERVICE_OVERRIDE_NEXT,
     SERVICE_CANCEL_FADE,
 )
 
@@ -99,6 +101,13 @@ SCHEMA_SMOOTH_FADE = vol.Schema(
     }
 )
 SCHEMA_SKIP_NEXT = vol.Schema({vol.Required("schedule_id"): cv.string})
+SCHEMA_OVERRIDE_NEXT = vol.Schema(
+    {
+        vol.Required("schedule_id"): cv.string,
+        vol.Optional("start_time"): cv.string,
+        vol.Optional("off_time"): cv.string,
+    }
+)
 SCHEMA_CANCEL_FADE = vol.Schema(
     {
         vol.Optional("fade_id"): cv.string,
@@ -184,6 +193,7 @@ class ScheduleStudioRuntime:
             "next_run": nxt[0].isoformat() if nxt is not None else None,
             "next_run_leg": nxt[1] if nxt is not None else None,
             "skip_active": bool(schedule.get("skip_date") and schedule.get("skip_mode")),
+            "override_active": bool(schedule.get("next_override")),
         }
 
     def build_state_payload(
@@ -370,6 +380,17 @@ def _register_services(hass: HomeAssistant) -> None:
         except (KeyError, ValueError) as err:
             raise ServiceValidationError(str(err)) from err
 
+    async def _handle_override_next(call: ServiceCall) -> None:
+        rt = _require_runtime()
+        try:
+            await rt.scheduler.async_override_next(
+                call.data["schedule_id"],
+                start_time=call.data.get("start_time"),
+                off_time=call.data.get("off_time"),
+            )
+        except (KeyError, ValueError) as err:
+            raise ServiceValidationError(str(err)) from err
+
     async def _handle_cancel_fade(call: ServiceCall) -> None:
         rt = _require_runtime()
         rt.fade_engine.cancel_fade(
@@ -385,6 +406,9 @@ def _register_services(hass: HomeAssistant) -> None:
     )
     hass.services.async_register(
         DOMAIN, SERVICE_SKIP_NEXT, _handle_skip_next, schema=SCHEMA_SKIP_NEXT
+    )
+    hass.services.async_register(
+        DOMAIN, SERVICE_OVERRIDE_NEXT, _handle_override_next, schema=SCHEMA_OVERRIDE_NEXT
     )
     hass.services.async_register(
         DOMAIN, SERVICE_CANCEL_FADE, _handle_cancel_fade, schema=SCHEMA_CANCEL_FADE

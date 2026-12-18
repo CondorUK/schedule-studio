@@ -4,12 +4,14 @@ import { dirname, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+  addMinutesHhmm,
   bucketSchedules,
   buildTimelineBars,
   createEmptyDraft,
   describeSkipAction,
   findClampedDevices,
   formatFadeDuration,
+  formatOverrideBadge,
   getEffectiveFadeDuration,
   getSunTimesForDate,
   isDraftDirty,
@@ -360,6 +362,74 @@ test("validateDraft catches missing name, days, and devices and isSettingsDirty 
     ),
     true,
   );
+});
+
+test("addMinutesHhmm, formatOverrideBadge, and buildTimelineBars honor one-time overrides", () => {
+  assert.equal(addMinutesHhmm("07:00", 90), "08:30");
+  assert.equal(addMinutesHhmm("23:30", 60), "00:30");
+  assert.equal(addMinutesHhmm("00:15", -30), "23:45");
+
+  const movedMorning = makeSched({
+    id: "m1",
+    days: ["mon", "tue"],
+    time: "07:00",
+    resolved_start_time: "07:00",
+    has_off_time: true,
+    off_time: "08:30",
+    resolved_off_time: "08:30",
+    next_override: {
+      for_date: "2026-12-07",
+      mode: "cycle",
+      start_date: "2026-12-07",
+      start_time: "08:30",
+      off_date: "2026-12-07",
+      off_time: "10:00",
+    },
+    override_active: true,
+  });
+
+  assert.equal(formatOverrideBadge(movedMorning, "2026-12-07"), "Moved 08:30 → 10:00 · Today");
+  assert.equal(formatOverrideBadge(movedMorning, "2026-12-06"), "Moved 08:30 → 10:00 · Tomorrow");
+
+  // On Monday 2026-12-07 (overridden): normal 07:00->08:30 is replaced by 08:30->10:00 One-time
+  const monBars = buildTimelineBars([movedMorning], "mon", "2026-12-07", []);
+  assert.equal(monBars.length, 1);
+  assert.equal(monBars[0].timeRangeLabel, "08:30 → 10:00");
+  assert.equal(monBars[0].isOneTimeOverride, true);
+
+  // On Tuesday 2026-12-08 (normal): unaffected
+  const tueBars = buildTimelineBars([movedMorning], "tue", "2026-12-07", []);
+  assert.equal(tueBars.length, 1);
+  assert.equal(tueBars[0].timeRangeLabel, "07:00 → 08:30");
+  assert.equal(Boolean(tueBars[0].isOneTimeOverride), false);
+
+  // Mid-cycle off_only push across midnight shows head (+1d) on Mon and overnight tail on Tue
+  const lateEve = makeSched({
+    id: "e1",
+    days: ["mon"],
+    time: "17:30",
+    resolved_start_time: "17:30",
+    has_off_time: true,
+    off_time: "22:30",
+    resolved_off_time: "22:30",
+    next_override: {
+      for_date: "2026-12-07",
+      mode: "off_only",
+      start_date: "",
+      start_time: "",
+      off_date: "2026-12-08",
+      off_time: "00:30",
+    },
+    override_active: true,
+  });
+  assert.equal(formatOverrideBadge(lateEve, "2026-12-07"), "Off at 00:30 · Tomorrow");
+  const eveMon = buildTimelineBars([lateEve], "mon", "2026-12-07", []);
+  assert.equal(eveMon[0].timeRangeLabel, "17:30 → 00:30 (+1d)");
+  assert.equal(eveMon[0].isOneTimeOverride, true);
+  const eveTue = buildTimelineBars([lateEve], "tue", "2026-12-07", []);
+  assert.equal(eveTue.length, 1);
+  assert.equal(eveTue[0].isOvernightTail, true);
+  assert.equal(eveTue[0].timeRangeLabel, "00:00 → 00:30");
 });
 
 test("THIRD_PARTY_LICENSES.md credits every bundled runtime dependency and manifest requirement", () => {

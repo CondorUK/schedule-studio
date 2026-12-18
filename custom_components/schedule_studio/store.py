@@ -17,7 +17,7 @@ from .models import (
     normalize_settings,
     normalize_store_data,
 )
-from .skip_utils import preserve_skip_on_save
+from .skip_utils import preserve_override_on_save, preserve_skip_on_save
 
 
 class ScheduleStore:
@@ -103,11 +103,13 @@ class ScheduleStore:
 
         if existing_idx is not None:
             old = self._data["schedules"][existing_idx]
-            # Preserve active skip on edit unless the caller explicitly mutated skip fields
+            # Preserve active skip/override on edit unless caller explicitly mutated them
             if "skip_date" not in raw and "skip_mode" not in raw:
                 skip_date, skip_mode = preserve_skip_on_save(old, normalized)
                 normalized["skip_date"] = skip_date
                 normalized["skip_mode"] = skip_mode
+            if "next_override" not in raw and not normalized["skip_date"]:
+                normalized["next_override"] = preserve_override_on_save(old, normalized)
             self._data["schedules"][existing_idx] = normalized
         else:
             existing_ids = {s["id"] for s in self._data["schedules"]}
@@ -127,18 +129,20 @@ class ScheduleStore:
         if not sched["enabled"]:
             sched["skip_date"] = ""
             sched["skip_mode"] = SKIP_MODE_NONE
+            sched["next_override"] = None
         await self.async_save()
         return copy.deepcopy(sched)
 
     async def async_set_skip(
         self, schedule_id: str, skip_date: str, skip_mode: str
     ) -> dict[str, Any]:
-        """Persist an active skip on a schedule."""
+        """Persist an active skip on a schedule (clearing any one-time override)."""
         sched = self.get_schedule(schedule_id)
         if sched is None:
             raise KeyError(f"Schedule not found: {schedule_id}")
         sched["skip_date"] = skip_date
         sched["skip_mode"] = skip_mode
+        sched["next_override"] = None
         await self.async_save()
         return copy.deepcopy(sched)
 
@@ -150,6 +154,29 @@ class ScheduleStore:
         if sched["skip_date"] or sched["skip_mode"]:
             sched["skip_date"] = ""
             sched["skip_mode"] = SKIP_MODE_NONE
+            await self.async_save()
+        return copy.deepcopy(sched)
+
+    async def async_set_override(
+        self, schedule_id: str, override: Mapping[str, str]
+    ) -> dict[str, Any]:
+        """Persist an active one-time time override on a schedule (clearing any active skip)."""
+        sched = self.get_schedule(schedule_id)
+        if sched is None:
+            raise KeyError(f"Schedule not found: {schedule_id}")
+        sched["skip_date"] = ""
+        sched["skip_mode"] = SKIP_MODE_NONE
+        sched["next_override"] = {str(k): str(v) for k, v in override.items()}
+        await self.async_save()
+        return copy.deepcopy(sched)
+
+    async def async_clear_override(self, schedule_id: str) -> dict[str, Any]:
+        """Clear any active one-time time override on a schedule."""
+        sched = self.get_schedule(schedule_id)
+        if sched is None:
+            raise KeyError(f"Schedule not found: {schedule_id}")
+        if sched.get("next_override") is not None:
+            sched["next_override"] = None
             await self.async_save()
         return copy.deepcopy(sched)
 
@@ -167,6 +194,7 @@ class ScheduleStore:
         sched = self._data["schedules"].pop(idx)
         sched["skip_date"] = ""
         sched["skip_mode"] = SKIP_MODE_NONE
+        sched["next_override"] = None
         sched["deleted_at"] = dt_util.now().isoformat()
         sched["deleted_reason"] = reason
         # Replace any older deleted record with the same id to avoid duplicates
