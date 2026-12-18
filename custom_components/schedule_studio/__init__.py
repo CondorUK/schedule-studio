@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -61,6 +62,7 @@ CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 PLATFORMS: tuple[Platform, ...] = (Platform.SWITCH, Platform.SENSOR, Platform.BINARY_SENSOR)
 
 _DATA_FRONTEND_REGISTERED = "frontend_registered"
+_DATA_FRONTEND_TAG = "frontend_tag"
 _DATA_PANEL_REGISTERED = "panel_registered"
 _DATA_WS_REGISTERED = "ws_registered"
 _DATA_RUNTIME = "runtime"
@@ -290,6 +292,25 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     return True
 
 
+def _compute_bundle_tag(bundle_path: Path) -> str:
+    """Return a deterministic cache-busting tag '<VERSION>-<sha256[:8]>' for the JS bundle."""
+    try:
+        digest = hashlib.sha256(bundle_path.read_bytes()).hexdigest()[:8]
+        return f"{VERSION}-{digest}"
+    except OSError:
+        return VERSION
+
+
+async def _async_get_frontend_tag(hass: HomeAssistant, bundle_path: Path) -> str:
+    """Compute and cache the bundle cache-busting tag in hass.data."""
+    domain_data = hass.data.setdefault(DOMAIN, {})
+    tag: str | None = domain_data.get(_DATA_FRONTEND_TAG)
+    if tag is None:
+        tag = await hass.async_add_executor_job(_compute_bundle_tag, bundle_path)
+        domain_data[_DATA_FRONTEND_TAG] = tag
+    return tag
+
+
 async def _async_register_frontend(hass: HomeAssistant) -> None:
     """Serve and auto-register the bundled Schedule Studio card JS once."""
     domain_data = hass.data.setdefault(DOMAIN, {})
@@ -305,11 +326,12 @@ async def _async_register_frontend(hass: HomeAssistant) -> None:
         _LOGGER.warning("Schedule Studio frontend bundle missing at %s", bundle_path)
         return
 
+    tag = await _async_get_frontend_tag(hass, bundle_path)
     static_url = f"{FRONTEND_URL_BASE}/{FRONTEND_BUNDLE_FILENAME}"
     await hass.http.async_register_static_paths(
         [StaticPathConfig(static_url, str(bundle_path), cache_headers=False)]
     )
-    frontend.add_extra_js_url(hass, f"{static_url}?v={VERSION}")
+    frontend.add_extra_js_url(hass, f"{static_url}?v={tag}")
     domain_data[_DATA_FRONTEND_REGISTERED] = True
 
 
@@ -322,7 +344,9 @@ async def _async_sync_sidebar_panel(hass: HomeAssistant, show_panel: bool) -> No
     is_registered = bool(domain_data.get(_DATA_PANEL_REGISTERED))
 
     if show_panel and not is_registered:
-        module_url = f"{FRONTEND_URL_BASE}/{FRONTEND_BUNDLE_FILENAME}?v={VERSION}"
+        bundle_path = Path(__file__).parent / "frontend" / FRONTEND_BUNDLE_FILENAME
+        tag = await _async_get_frontend_tag(hass, bundle_path)
+        module_url = f"{FRONTEND_URL_BASE}/{FRONTEND_BUNDLE_FILENAME}?v={tag}"
         await panel_custom.async_register_panel(
             hass,
             frontend_url_path=PANEL_URL_PATH,
