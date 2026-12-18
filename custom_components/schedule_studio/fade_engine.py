@@ -35,7 +35,12 @@ from .const import (
     MAX_FADE_DURATION,
     MIN_FADE_DURATION,
 )
-from .discovery import EntityCapabilities, clamp_kelvin, get_entity_capabilities
+from .discovery import (
+    EntityCapabilities,
+    clamp_kelvin,
+    get_entity_capabilities,
+    resolve_schedule_entities,
+)
 from .rescue import FadeRescueManager, extract_color_snapshot
 
 _LOGGER = logging.getLogger(__name__)
@@ -275,9 +280,14 @@ class FadeEngine:
         *,
         action: str,
         settings: Mapping[str, Any],
+        entities_override: Sequence[str] | None = None,
     ) -> asyncio.Task[None] | None:
         """Execute a schedule's start or auto-off leg using instant or smooth fade."""
-        entities = list(schedule.get("entities") or [])
+        entities = (
+            list(entities_override)
+            if entities_override is not None
+            else resolve_schedule_entities(self._hass, schedule, settings)
+        )
         if not entities:
             return None
 

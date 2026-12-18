@@ -42,6 +42,7 @@ class ConflictsBinarySensor(BinarySensorEntity):
             self._runtime.hass,
             self._runtime.store.schedules,
             sun_cache=self._runtime.scheduler.sun_cache,
+            settings=self._runtime.store.settings,
         )
 
     def _on_update(self) -> None:

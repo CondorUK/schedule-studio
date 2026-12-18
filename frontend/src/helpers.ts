@@ -565,6 +565,9 @@ export function createEmptyDraft(settings: StudioSettings, todayIso: string): Sc
     color_temp: settings.presets.warm ?? 3000,
     include_already_on: true,
     entities: [],
+    floors: [],
+    areas: [],
+    exclude_entities: [],
   };
 }
 
@@ -597,6 +600,9 @@ const COMPARED_FIELDS: (keyof ScheduleItem)[] = [
   "color_temp",
   "include_already_on",
   "entities",
+  "floors",
+  "areas",
+  "exclude_entities",
 ];
 
 export function isDraftDirty(draft: ScheduleItem, saved: ScheduleItem | null): boolean {
@@ -614,6 +620,58 @@ export interface DraftValidationIssue {
   message: string;
 }
 
+export function resolveDraftEntities(
+  sched: Pick<ScheduleItem, "entities" | "floors" | "areas" | "exclude_entities">,
+  devices: readonly DeviceItem[],
+): string[] {
+  const excluded = new Set(sched.exclude_entities ?? []);
+  const floors = new Set(sched.floors ?? []);
+  const areas = new Set(sched.areas ?? []);
+  const resolved: string[] = [];
+  const seen = new Set<string>();
+  for (const eid of sched.entities ?? []) {
+    if (eid && !excluded.has(eid) && !seen.has(eid)) {
+      seen.add(eid);
+      resolved.push(eid);
+    }
+  }
+  if (floors.size > 0 || areas.size > 0) {
+    for (const dev of devices) {
+      if (excluded.has(dev.entity_id) || seen.has(dev.entity_id)) continue;
+      if (
+        (dev.floor_id && floors.has(dev.floor_id)) ||
+        (dev.area_id && areas.has(dev.area_id))
+      ) {
+        seen.add(dev.entity_id);
+        resolved.push(dev.entity_id);
+      }
+    }
+  }
+  return resolved;
+}
+
+export function formatTargetSummary(
+  sched: Pick<ScheduleItem, "entities" | "floors" | "areas" | "exclude_entities" | "resolved_entities">,
+  devices: readonly DeviceItem[],
+): string {
+  const count = (sched.resolved_entities ?? resolveDraftEntities(sched, devices)).length;
+  const countLabel = `${count} device${count === 1 ? "" : "s"}`;
+  const floorNames = new Map<string, string>();
+  const areaNames = new Map<string, string>();
+  for (const d of devices) {
+    if (d.floor_id && d.floor_name) floorNames.set(d.floor_id, d.floor_name);
+    if (d.area_id && d.area_name) areaNames.set(d.area_id, d.area_name);
+  }
+  const labels: string[] = [
+    ...(sched.floors ?? []).map((id) => floorNames.get(id) ?? id),
+    ...(sched.areas ?? []).map((id) => areaNames.get(id) ?? id),
+  ];
+  if (labels.length === 0) return countLabel;
+  const prefix =
+    labels.length <= 2 ? labels.join(", ") : `${labels.slice(0, 2).join(", ")} +${labels.length - 2}`;
+  return `${prefix} · ${countLabel}`;
+}
+
 export function validateDraft(draft: ScheduleItem): DraftValidationIssue[] {
   const issues: DraftValidationIssue[] = [];
   if (!draft.name.trim()) {
@@ -622,8 +680,12 @@ export function validateDraft(draft: ScheduleItem): DraftValidationIssue[] {
   if (!draft.is_one_off && draft.days.length === 0) {
     issues.push({ field: "days", message: "Pick at least 1 day" });
   }
-  if (draft.entities.length === 0) {
-    issues.push({ field: "entities", message: "Select at least 1 device" });
+  const hasAnyTarget =
+    draft.entities.length > 0 ||
+    (draft.floors?.length ?? 0) > 0 ||
+    (draft.areas?.length ?? 0) > 0;
+  if (!hasAnyTarget) {
+    issues.push({ field: "entities", message: "Select at least 1 device, room, or floor" });
   }
   return issues;
 }
@@ -659,6 +721,7 @@ export function serializeScheduleForUpsert(draft: ScheduleItem): Record<string, 
     next_override: _nextOverride,
     resolved_start_time: _resolvedStart,
     resolved_off_time: _resolvedOff,
+    resolved_entities: _resolvedEntities,
     clamp_warning: _clampWarning,
     next_run: _nextRun,
     next_run_leg: _nextRunLeg,
@@ -666,7 +729,13 @@ export function serializeScheduleForUpsert(draft: ScheduleItem): Record<string, 
     override_active: _overrideActive,
     ...rest
   } = draft;
-  return { ...rest, name: draft.name.trim() || "Untitled Schedule" };
+  return {
+    ...rest,
+    floors: draft.floors ?? [],
+    areas: draft.areas ?? [],
+    exclude_entities: draft.exclude_entities ?? [],
+    name: draft.name.trim() || "Untitled Schedule",
+  };
 }
 
 export function addMinutesHhmm(hhmm: string, deltaMin: number): string {

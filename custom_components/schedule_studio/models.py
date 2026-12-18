@@ -37,9 +37,6 @@ from .const import (
 )
 
 RESERVED_SCHEDULE_KEYS: tuple[str, ...] = (
-    "areas",
-    "floors",
-    "exclude_entities",
     "color_mode",
     "rgb_color",
     "scene_entity_id",
@@ -351,6 +348,9 @@ def normalize_schedule(raw: Mapping[str, Any]) -> dict[str, Any]:
         ),
         "include_already_on": bool(raw.get("include_already_on", True)),
         "entities": _dedupe_str_list(raw.get("entities", [])),
+        "floors": _dedupe_str_list(raw.get("floors", [])),
+        "areas": _dedupe_str_list(raw.get("areas", [])),
+        "exclude_entities": _dedupe_str_list(raw.get("exclude_entities", [])),
     }
 
     for key in (*RESERVED_SCHEDULE_KEYS, *DELETED_METADATA_KEYS):

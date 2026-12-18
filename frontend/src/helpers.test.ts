@@ -12,6 +12,7 @@ import {
   findClampedDevices,
   formatFadeDuration,
   formatOverrideBadge,
+  formatTargetSummary,
   getEffectiveFadeDuration,
   getSunTimesForDate,
   isDraftDirty,
@@ -19,6 +20,7 @@ import {
   kelvinToRgb,
   parseHhmm,
   patchFadeDuration,
+  resolveDraftEntities,
   resolveEffectiveKelvinRange,
   serializeScheduleForUpsert,
   validateDraft,
@@ -430,6 +432,74 @@ test("addMinutesHhmm, formatOverrideBadge, and buildTimelineBars honor one-time 
   assert.equal(eveTue.length, 1);
   assert.equal(eveTue[0].isOvernightTail, true);
   assert.equal(eveTue[0].timeRangeLabel, "00:00 → 00:30");
+});
+
+test("resolveDraftEntities, formatTargetSummary, and validateDraft handle dynamic floors and areas", () => {
+  const devs: DeviceItem[] = [
+    {
+      entity_id: "light.lounge_a",
+      name: "Lounge A",
+      domain: "light",
+      state: "off",
+      available: true,
+      area_id: "lounge",
+      area_name: "Lounge",
+      floor_id: "ground",
+      floor_name: "Downstairs",
+      floor_level: 0,
+      is_dimmable: true,
+      supports_color_temp: true,
+      min_color_temp_kelvin: 2000,
+      max_color_temp_kelvin: 6500,
+      hidden: false,
+    },
+    {
+      entity_id: "light.kitchen_a",
+      name: "Kitchen A",
+      domain: "light",
+      state: "off",
+      available: true,
+      area_id: "kitchen",
+      area_name: "Kitchen",
+      floor_id: "ground",
+      floor_name: "Downstairs",
+      floor_level: 0,
+      is_dimmable: true,
+      supports_color_temp: true,
+      min_color_temp_kelvin: 2000,
+      max_color_temp_kelvin: 6500,
+      hidden: false,
+    },
+    {
+      entity_id: "light.bed_a",
+      name: "Bed A",
+      domain: "light",
+      state: "off",
+      available: true,
+      area_id: "bedroom",
+      area_name: "Bedroom",
+      floor_id: "upstairs",
+      floor_name: "Upstairs",
+      floor_level: 1,
+      is_dimmable: true,
+      supports_color_temp: true,
+      min_color_temp_kelvin: 2000,
+      max_color_temp_kelvin: 6500,
+      hidden: false,
+    },
+  ];
+
+  const dyn = makeSched({
+    id: "d1",
+    name: "Evening Downstairs",
+    entities: ["light.bed_a"],
+    floors: ["ground"],
+    areas: [],
+    exclude_entities: ["light.kitchen_a"],
+  });
+  assert.deepEqual(resolveDraftEntities(dyn, devs), ["light.bed_a", "light.lounge_a"]);
+  assert.equal(formatTargetSummary(dyn, devs), "Downstairs · 2 devices");
+  assert.deepEqual(validateDraft({ ...dyn, entities: [] }), []);
 });
 
 test("THIRD_PARTY_LICENSES.md credits every bundled runtime dependency and manifest requirement", () => {

@@ -454,3 +454,41 @@ def expand_target_entities(
         prefix = f"{domain_filter}."
         return {eid for eid in expanded if eid.startswith(prefix)}
     return expanded
+
+
+def resolve_schedule_entities(
+    hass: HomeAssistant,
+    schedule: Mapping[str, Any],
+    settings: Mapping[str, Any] | None = None,
+    *,
+    discovered_devices: Sequence[Mapping[str, Any]] | None = None,
+) -> list[str]:
+    """Resolve a schedule's effective entity IDs from explicit entities, dynamic floors/areas, and exclusions."""
+    excluded = {str(e) for e in (schedule.get("exclude_entities") or []) if isinstance(e, str)}
+    explicit = [
+        eid
+        for eid in (schedule.get("entities") or [])
+        if isinstance(eid, str) and eid and eid not in excluded
+    ]
+    target_floors = {str(f) for f in (schedule.get("floors") or []) if isinstance(f, str) and f}
+    target_areas = {str(a) for a in (schedule.get("areas") or []) if isinstance(a, str) and a}
+
+    if not target_floors and not target_areas:
+        # Preserve deduplicated order without registry discovery overhead
+        return list(dict.fromkeys(explicit))
+
+    devices = (
+        discovered_devices
+        if discovered_devices is not None
+        else async_discover_devices(hass, settings)["devices"]
+    )
+    resolved: list[str] = list(dict.fromkeys(explicit))
+    seen = set(resolved)
+    for dev in devices:
+        eid = dev.get("entity_id")
+        if not isinstance(eid, str) or not eid or eid in excluded or eid in seen:
+            continue
+        if dev.get("floor_id") in target_floors or dev.get("area_id") in target_areas:
+            seen.add(eid)
+            resolved.append(eid)
+    return resolved

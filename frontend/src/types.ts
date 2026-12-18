@@ -47,9 +47,13 @@ export interface ScheduleItem {
   color_temp: number;
   include_already_on: boolean;
   entities: string[];
+  floors?: string[];
+  areas?: string[];
+  exclude_entities?: string[];
   // Enriched runtime fields from build_schedule_meta
   resolved_start_time?: string;
   resolved_off_time?: string | null;
+  resolved_entities?: string[];
   clamp_warning?: boolean;
   next_run?: string | null;
   next_run_leg?: "start" | "off" | null;

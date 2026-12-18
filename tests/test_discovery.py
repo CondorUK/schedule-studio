@@ -17,12 +17,15 @@ from homeassistant.helpers import (
     label_registry as lr,
 )
 
+from custom_components.schedule_studio.conflicts import detect_conflicts
 from custom_components.schedule_studio.discovery import (
     async_discover_devices,
     clamp_kelvin,
     expand_target_entities,
     get_entity_capabilities,
+    resolve_schedule_entities,
 )
+from custom_components.schedule_studio.models import normalize_schedule
 
 
 def test_discovery_floor_ordering_filtering_and_offline_lights(hass: HomeAssistant) -> None:
@@ -255,3 +258,91 @@ def test_discovery_dynamic_kelvin_range_and_color_transition_caps(hass: HomeAssi
     assert kr["full_min"] == 1500
     assert kr["full_max"] == 9000
     assert kr["has_disjoint_ranges"] is False
+
+
+def test_dynamic_floor_and_area_targeting_resolution_exclusions_and_conflicts(
+    hass: HomeAssistant,
+) -> None:
+    floor_reg = fr.async_get(hass)
+    area_reg = ar.async_get(hass)
+    ent_reg = er.async_get(hass)
+
+    ground = floor_reg.async_create("Downstairs", level=0)
+    upstairs = floor_reg.async_create("Upstairs", level=1)
+    lounge = area_reg.async_create("Lounge", floor_id=ground.floor_id)
+    kitchen = area_reg.async_create("Kitchen", floor_id=ground.floor_id)
+    bedroom = area_reg.async_create("Bedroom", floor_id=upstairs.floor_id)
+
+    for oid, area in (
+        ("lounge_lamp", lounge),
+        ("kitchen_lamp", kitchen),
+        ("kitchen_hidden", kitchen),
+        ("bedroom_lamp", bedroom),
+    ):
+        e = ent_reg.async_get_or_create("light", "test", oid, suggested_object_id=oid)
+        ent_reg.async_update_entity(e.entity_id, area_id=area.id)
+        hass.states.async_set(
+            e.entity_id,
+            "off",
+            {
+                "friendly_name": oid.replace("_", " ").title(),
+                "supported_color_modes": ["brightness"],
+            },
+        )
+
+    settings = {"hidden_entities": ["light.kitchen_hidden"]}
+
+    # 1. Floor targeting resolves Downstairs minus hidden & excluded, plus explicit Bedroom lamp
+    sched_floor = normalize_schedule(
+        {
+            "id": "down",
+            "name": "Downstairs",
+            "days": ["mon"],
+            "time": "18:00",
+            "floors": [ground.floor_id],
+            "exclude_entities": ["light.kitchen_lamp"],
+            "entities": ["light.bedroom_lamp"],
+        }
+    )
+    resolved = resolve_schedule_entities(hass, sched_floor, settings)
+    assert set(resolved) == {"light.lounge_lamp", "light.bedroom_lamp"}
+    assert "light.kitchen_lamp" not in resolved
+    assert "light.kitchen_hidden" not in resolved
+
+    # 2. Newly added bulb in Lounge auto-joins without editing the schedule!
+    new_ent = ent_reg.async_get_or_create(
+        "light", "test", "lounge_new", suggested_object_id="lounge_new"
+    )
+    ent_reg.async_update_entity(new_ent.entity_id, area_id=lounge.id)
+    hass.states.async_set(
+        new_ent.entity_id,
+        "off",
+        {"friendly_name": "Lounge New", "supported_color_modes": ["brightness"]},
+    )
+    assert "light.lounge_new" in resolve_schedule_entities(hass, sched_floor, settings)
+
+    # 3. Conflict detection resolves dynamic floors/areas and honors exclude_entities
+    sched_lounge = normalize_schedule(
+        {
+            "id": "lounge_only",
+            "name": "Lounge Only",
+            "days": ["mon"],
+            "time": "18:00",
+            "areas": [lounge.id],
+        }
+    )
+    sched_kitchen_only = normalize_schedule(
+        {
+            "id": "kitchen_only",
+            "name": "Kitchen Only",
+            "days": ["mon"],
+            "time": "18:00",
+            "entities": ["light.kitchen_lamp"],
+        }
+    )
+    conflicts = detect_conflicts(
+        hass, [sched_floor, sched_lounge, sched_kitchen_only], settings=settings
+    )
+    # Downstairs conflicts with Lounge Only (lounge_lamp & lounge_new), NOT Kitchen Only (excluded!)
+    assert len(conflicts) == 1
+    assert set(conflicts[0]["shared_entities"]) == {"light.lounge_lamp", "light.lounge_new"}

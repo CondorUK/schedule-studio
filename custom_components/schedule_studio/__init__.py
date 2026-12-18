@@ -48,7 +48,7 @@ from .const import (
     VALID_ACTIONS,
     VERSION,
 )
-from .discovery import async_discover_devices
+from .discovery import async_discover_devices, resolve_schedule_entities
 from .fade_engine import FadeEngine
 from .models import format_hhmm
 from .rescue import FadeRescueManager
@@ -178,14 +178,24 @@ class ScheduleStudioRuntime:
         await self.fade_engine.async_stop()
 
     def build_schedule_meta(
-        self, schedule: Mapping[str, Any], *, now: datetime | None = None
+        self,
+        schedule: Mapping[str, Any],
+        *,
+        now: datetime | None = None,
+        discovered_devices: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        """Compute resolved start/off times, clamp warning, and next_run for a schedule."""
+        """Compute resolved start/off times, clamp warning, next_run, and resolved entities."""
         now_local = dt_util.as_local(now or dt_util.now())
         today = now_local.date()
         start_res = resolve_schedule_start(self.hass, schedule, today, self.scheduler.sun_cache)
         off_res = resolve_schedule_off(self.hass, schedule, today, self.scheduler.sun_cache)
         nxt = self.scheduler.get_schedule_next_run(schedule, now=now_local)
+        resolved_entities = resolve_schedule_entities(
+            self.hass,
+            schedule,
+            self.store.settings,
+            discovered_devices=discovered_devices,
+        )
         return {
             "resolved_start_time": start_res.hhmm,
             "resolved_off_time": off_res.hhmm if off_res is not None else None,
@@ -196,6 +206,7 @@ class ScheduleStudioRuntime:
             "next_run_leg": nxt[1] if nxt is not None else None,
             "skip_active": bool(schedule.get("skip_date") and schedule.get("skip_mode")),
             "override_active": bool(schedule.get("next_override")),
+            "resolved_entities": resolved_entities,
         }
 
     def build_state_payload(
@@ -213,14 +224,23 @@ class ScheduleStudioRuntime:
                 "sunrise": format_hhmm(day_sun.sunrise_min),
                 "sunset": format_hhmm(day_sun.sunset_min),
             }
+        discovery = async_discover_devices(self.hass, self.store.settings)
+        discovered_devices = discovery["devices"]
         conflicts = detect_conflicts(
             self.hass,
             self.store.schedules,
             ref_date=today,
             sun_cache=self.scheduler.sun_cache,
+            settings=self.store.settings,
+            discovered_devices=discovered_devices,
         )
         enriched_schedules = [
-            {**sched, **self.build_schedule_meta(sched, now=now_local)}
+            {
+                **sched,
+                **self.build_schedule_meta(
+                    sched, now=now_local, discovered_devices=discovered_devices
+                ),
+            }
             for sched in self.store.schedules
         ]
         can_edit = is_admin or self.non_admin_role == ROLE_FULL_EDIT
@@ -253,7 +273,7 @@ class ScheduleStudioRuntime:
             },
         }
         if include_devices:
-            payload["devices"] = async_discover_devices(self.hass, self.store.settings)
+            payload["devices"] = discovery
         return payload
 
 

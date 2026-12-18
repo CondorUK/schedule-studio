@@ -1222,8 +1222,50 @@ export const studioStyles = css`
     background: rgba(var(--ss-primary-rgb), 0.15);
     border-color: rgba(var(--ss-primary-rgb), 0.52);
   }
+  .dp-chip.excluded {
+    border-style: dashed;
+    border-color: rgba(var(--ss-amber-rgb), 0.55);
+    opacity: 0.72;
+  }
   .dp-chip.offline {
     border-style: dashed;
+  }
+  .dp-dynamic-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 10px;
+    border-radius: 12px;
+    background: rgba(var(--ss-primary-rgb), 0.1);
+    font-size: 0.76rem;
+  }
+  .dp-dyn-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    border: 0;
+    background: var(--card-background-color);
+    color: var(--primary-text-color);
+    font: inherit;
+    font-size: 0.74rem;
+    font-weight: 600;
+    cursor: pointer;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+  }
+  .dp-dyn-pill ha-icon {
+    --mdc-icon-size: 14px;
+    color: rgb(var(--ss-primary-rgb));
+  }
+  .dp-chip-tag.auto {
+    background: rgba(var(--ss-primary-rgb), 0.18);
+    color: rgb(var(--ss-primary-rgb));
+  }
+  .dp-chip-tag.excluded {
+    background: rgba(var(--ss-amber-rgb), 0.22);
+    color: color-mix(in srgb, rgb(var(--ss-amber-rgb)) 82%, var(--primary-text-color));
   }
   .dp-state-dot {
     width: 7px;

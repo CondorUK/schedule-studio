@@ -5,11 +5,13 @@ import {
   findClampedDevices,
   formatFadeDuration,
   formatShortDate,
+  formatTargetSummary,
   getEffectiveFadeDuration,
   isDraftDirty,
   kelvinToRgb,
   parseHhmm,
   patchFadeDuration,
+  resolveDraftEntities,
   resolveEffectiveKelvinRange,
   validateDraft,
 } from "./helpers.ts";
@@ -32,7 +34,7 @@ const PRESET_LIST: readonly { key: keyof StudioState["settings"]["presets"]; lab
   { key: "daylight", label: "Daylight" },
 ];
 
-function formatDraftSummary(draft: ScheduleItem): string {
+function formatDraftSummary(draft: ScheduleItem, state: StudioState): string {
   const days = draft.is_one_off
     ? draft.one_off_date
       ? `One-Off (${formatShortDate(draft.one_off_date)})`
@@ -57,8 +59,8 @@ function formatDraftSummary(draft: ScheduleItem): string {
     draft.action === "on" && draft.has_off_time
       ? `${startStr} → ${fmtLeg(draft.off_trigger_type, draft.off_time, draft.off_sun_offset)}`
       : startStr;
-  const devStr = `${draft.entities.length} device${draft.entities.length === 1 ? "" : "s"}`;
-  return `${days} · ${timing} · ${devStr}`;
+  const targetStr = formatTargetSummary(draft, state.devices.devices);
+  return `${days} · ${timing} · ${targetStr}`;
 }
 
 function renderTriggerControls(
@@ -260,7 +262,9 @@ export function renderEditorView(
   const isExisting = Boolean(saved && draft.id);
   const issues = validateDraft(draft);
   const missingFields = new Set(showValidation ? issues.map((i) => i.field) : []);
-  const selectedKnown = state.devices.devices.filter((d) => draft.entities.includes(d.entity_id));
+  const resolvedEntities = resolveDraftEntities(draft, state.devices.devices);
+  const resolvedSet = new Set(resolvedEntities);
+  const selectedKnown = state.devices.devices.filter((d) => resolvedSet.has(d.entity_id));
   const isAllOnOffOnly =
     selectedKnown.length > 0 &&
     selectedKnown.every((d) => d.domain === "switch" || !d.is_dimmable);
@@ -649,7 +653,7 @@ export function renderEditorView(
                   const sMax = Math.max(kr.max, draft.color_temp);
                   const clamped = findClampedDevices(
                     draft.color_temp,
-                    draft.entities,
+                    resolvedEntities,
                     state.devices.devices,
                   );
                   return html`
@@ -756,26 +760,23 @@ export function renderEditorView(
                   ? "Turn On · On/Off only"
                   : `${draft.brightness}% · ${draft.color_temp} K · ${fadeDisplay}`}
             </div>
-            <div class="ed-preview-sub">${formatDraftSummary(draft)}</div>
+            <div class="ed-preview-sub">${formatDraftSummary(draft, state)}</div>
           </div>
         </div>
 
         ${renderDevicePicker(
           state,
-          draft.entities,
+          {
+            entities: draft.entities,
+            floors: draft.floors ?? [],
+            areas: draft.areas ?? [],
+            exclude_entities: draft.exclude_entities ?? [],
+          },
           deviceSearch,
           readonly,
           {
             onSearch: cb.onDeviceSearch,
-            onToggleEntity: (eid) => {
-              const exists = draft.entities.includes(eid);
-              cb.onPatchDraft({
-                entities: exists
-                  ? draft.entities.filter((x) => x !== eid)
-                  : [...draft.entities, eid],
-              });
-            },
-            onSetEntities: (entities) => cb.onPatchDraft({ entities }),
+            onPatchTargets: (patch) => cb.onPatchDraft(patch),
           },
           missingFields.has("entities"),
         )}

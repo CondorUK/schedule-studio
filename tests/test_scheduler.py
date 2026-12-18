@@ -455,3 +455,54 @@ async def test_one_time_override_lie_in_early_move_and_mid_cycle_push(hass: Home
     assert calls == [("switch", "turn_off", {"entity_id": "switch.lamp"})]
     await scheduler.async_handle_tick(_utc(2026, 12, 7, 0, 31))
     assert store.get_schedule("eve")["next_override"] is None  # type: ignore[index]
+
+
+async def test_scheduler_dispatches_dynamic_area_and_auto_joins_new_bulb(
+    hass: HomeAssistant,
+) -> None:
+    from homeassistant.helpers import area_registry as ar
+    from homeassistant.helpers import entity_registry as er
+
+    await hass.config.async_set_time_zone("UTC")
+    calls = _register_services(hass)
+
+    area_reg = ar.async_get(hass)
+    ent_reg = er.async_get(hass)
+    lounge = area_reg.async_create("Lounge")
+
+    for oid in ("lounge_a", "lounge_b"):
+        e = ent_reg.async_get_or_create("switch", "test", oid, suggested_object_id=oid)
+        ent_reg.async_update_entity(e.entity_id, area_id=lounge.id)
+        hass.states.async_set(
+            e.entity_id, STATE_OFF, {"friendly_name": oid, "device_class": "outlet"}
+        )
+
+    store = ScheduleStore(hass)
+    await store.async_load()
+    rescue = FadeRescueManager(hass, store)
+    scheduler = ScheduleStudioScheduler(hass, store, FadeEngine(hass, rescue))
+
+    await store.async_upsert_schedule(
+        {
+            "id": "dyn_lounge",
+            "name": "Dynamic Lounge",
+            "days": ["fri"],
+            "time": "18:00",
+            "fade_type": "fast",
+            "areas": [lounge.id],
+            "exclude_entities": ["switch.lounge_b"],
+            "entities": [],
+        }
+    )
+
+    # Add a 3rd plug to Lounge AFTER saving the schedule -> should auto-join at tick time!
+    e3 = ent_reg.async_get_or_create("switch", "test", "lounge_c", suggested_object_id="lounge_c")
+    ent_reg.async_update_entity(e3.entity_id, area_id=lounge.id)
+    hass.states.async_set(
+        e3.entity_id, STATE_OFF, {"friendly_name": "lounge_c", "device_class": "outlet"}
+    )
+
+    await scheduler.async_handle_tick(_utc(2026, 12, 4, 18, 0))
+    fired_entities = {data["entity_id"] for _, _, data in calls}
+    assert fired_entities == {"switch.lounge_a", "switch.lounge_c"}
+    assert set(store.run_log[0]["entities"]) == {"switch.lounge_a", "switch.lounge_c"}

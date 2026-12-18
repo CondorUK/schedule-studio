@@ -4,6 +4,7 @@ import {
   formatFadeDuration,
   formatOverrideBadge,
   formatShortDate,
+  formatTargetSummary,
   getEffectiveFadeDuration,
   kelvinToRgb,
 } from "./helpers.ts";
@@ -149,7 +150,7 @@ export function renderSchedulesView(
                           <div class="sc-row-sub">
                             <span class="sc-row-time">${formatTriggerLabel(sched)}</span>
                             <span>· ${formatDaysShort(sched)}</span>
-                            <span>· ${sched.entities.length} device${sched.entities.length === 1 ? "" : "s"}</span>
+                            <span>· ${formatTargetSummary(sched, state.devices.devices)}</span>
                             ${sched.skip_active
                               ? html`<span class="sc-pill amber">Skipped ${formatShortDate(sched.skip_date)}</span>`
                               : nothing}

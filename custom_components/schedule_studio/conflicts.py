@@ -82,12 +82,24 @@ def _extract_legs(
     schedule: Mapping[str, Any],
     ref_date: date,
     sun_cache: SunCache,
+    *,
+    settings: Mapping[str, Any] | None = None,
+    discovered_devices: Sequence[Mapping[str, Any]] | None = None,
 ) -> list[_LegSpec]:
     """Extract Start and optional paired Auto-Off leg specs from an enabled schedule."""
+    from .discovery import resolve_schedule_entities
+
     if not schedule.get("enabled"):
         return []
 
-    entities = frozenset(schedule.get("entities") or [])
+    entities = frozenset(
+        resolve_schedule_entities(
+            hass,
+            schedule,
+            settings,
+            discovered_devices=discovered_devices,
+        )
+    )
     if not entities:
         return []
 
@@ -198,6 +210,8 @@ def detect_conflicts(
     ref_date: date | None = None,
     sun_cache: SunCache | None = None,
     is_dimmable: Callable[[str], bool] | None = None,
+    settings: Mapping[str, Any] | None = None,
+    discovered_devices: Sequence[Mapping[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Detect all self-conflicts and pairwise conflicts across enabled schedules."""
     from .discovery import is_entity_dimmable
@@ -207,7 +221,18 @@ def detect_conflicts(
     target_date = ref_date or dt_util.now().date()
 
     legs_by_sched: list[list[_LegSpec]] = [
-        legs for sched in schedules if (legs := _extract_legs(hass, sched, target_date, cache))
+        legs
+        for sched in schedules
+        if (
+            legs := _extract_legs(
+                hass,
+                sched,
+                target_date,
+                cache,
+                settings=settings,
+                discovered_devices=discovered_devices,
+            )
+        )
     ]
 
     conflicts: list[dict[str, Any]] = []

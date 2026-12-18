@@ -12,6 +12,7 @@ from homeassistant.helpers.event import async_track_time_change
 from homeassistant.util import dt as dt_util
 
 from .const import ACTION_OFF, ACTION_ON, EVENT_TRIGGERED, SKIP_MODE_CYCLE, WEEKDAYS
+from .discovery import resolve_schedule_entities
 from .fade_engine import FadeEngine
 from .models import parse_hhmm, parse_iso_date
 from .skip_utils import (
@@ -265,8 +266,14 @@ class ScheduleStudioScheduler:
         skipped: bool = False,
         force_preview: bool = False,
         overridden: bool = False,
+        entities: list[str] | None = None,
     ) -> str:
         action = str(schedule.get("action") or ACTION_ON) if leg == "start" else ACTION_OFF
+        resolved_entities = (
+            list(entities)
+            if entities is not None
+            else resolve_schedule_entities(self._hass, schedule, self._store.settings)
+        )
         await self._store.async_append_run_log(
             {
                 "timestamp": now.isoformat(),
@@ -274,7 +281,7 @@ class ScheduleStudioScheduler:
                 "schedule_name": schedule.get("name", schedule["id"]),
                 "leg": leg,
                 "action": action,
-                "entities": list(schedule.get("entities") or []),
+                "entities": resolved_entities,
                 "shadow": shadow,
                 "skipped": skipped,
                 "force_preview": force_preview,
@@ -294,6 +301,7 @@ class ScheduleStudioScheduler:
     ) -> Any:
         """Dispatch a schedule leg (honoring Shadow Mode unless force_preview=True)."""
         shadow = self._is_shadow_mode() and not force_preview
+        resolved_entities = resolve_schedule_entities(self._hass, schedule, self._store.settings)
         action = await self._async_log_run(
             schedule,
             leg=leg,
@@ -301,6 +309,7 @@ class ScheduleStudioScheduler:
             shadow=shadow,
             force_preview=force_preview,
             overridden=overridden,
+            entities=resolved_entities,
         )
 
         self._hass.bus.async_fire(
@@ -310,7 +319,7 @@ class ScheduleStudioScheduler:
                 "schedule_name": schedule.get("name", schedule["id"]),
                 "leg": leg,
                 "action": action,
-                "entities": list(schedule.get("entities") or []),
+                "entities": resolved_entities,
                 "shadow_mode": shadow,
                 "force_preview": force_preview,
                 "overridden": overridden,
@@ -323,12 +332,15 @@ class ScheduleStudioScheduler:
                 schedule.get("name", schedule["id"]),
                 leg,
                 action,
-                len(schedule.get("entities") or []),
+                len(resolved_entities),
             )
             return None
 
         return await self._fade_engine.async_execute_schedule_leg(
-            schedule, action=action, settings=self._store.settings
+            schedule,
+            action=action,
+            settings=self._store.settings,
+            entities_override=resolved_entities,
         )
 
     async def async_run_schedule(
