@@ -176,6 +176,24 @@ export const studioStyles = css`
   .ss-banner.error ha-icon {
     color: rgb(var(--ss-red-rgb));
   }
+  .ss-banner.indigo {
+    background: rgba(var(--ss-indigo-rgb), 0.16);
+    border: 1px solid rgba(var(--ss-indigo-rgb), 0.45);
+  }
+  .ss-banner.indigo ha-icon {
+    color: rgb(var(--ss-indigo-rgb));
+  }
+  .ss-banner.clickable {
+    cursor: pointer;
+    transition: transform 0.12s ease, border-color 0.15s ease, background 0.15s ease;
+  }
+  .ss-banner.clickable:hover {
+    border-color: rgba(var(--ss-indigo-rgb), 0.72);
+    background: rgba(var(--ss-indigo-rgb), 0.22);
+  }
+  .ss-banner.clickable:active {
+    transform: scale(0.99);
+  }
   .ss-conflict-list {
     margin: 6px 0 0;
     padding-left: 16px;
@@ -558,6 +576,10 @@ export const studioStyles = css`
   .sc-pill.amber {
     background: rgba(var(--ss-amber-rgb), 0.2);
     color: color-mix(in srgb, rgb(var(--ss-amber-rgb)) 82%, var(--primary-text-color));
+  }
+  .sc-pill.indigo {
+    background: rgba(var(--ss-indigo-rgb), 0.2);
+    color: color-mix(in srgb, rgb(var(--ss-indigo-rgb)) 82%, var(--primary-text-color));
   }
   @keyframes ssPulse {
     0%, 100% { opacity: 1; transform: scale(1); }

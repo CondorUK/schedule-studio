@@ -1,9 +1,21 @@
 import { html, nothing, type TemplateResult } from "lit";
-import { isSettingsDirty, kelvinToRgb, resolveEffectiveKelvinRange } from "./helpers.ts";
-import type { RescueLampSnapshot, StudioSettings, StudioState } from "./types.ts";
+import {
+  defaultAwayMode,
+  isSettingsDirty,
+  kelvinToRgb,
+  resolveEffectiveKelvinRange,
+} from "./helpers.ts";
+import type {
+  AwayModeSettings,
+  RescueLampSnapshot,
+  StudioSettings,
+  StudioState,
+} from "./types.ts";
 
 export interface SettingsCallbacks {
   onPatchSettings: (patch: Partial<StudioSettings>) => void;
+  onPatchAwayMode: (patch: Partial<AwayModeSettings>) => void;
+  onToggleAwayMode: (enabled: boolean) => void;
   onPatchBucket: (key: keyof StudioSettings["buckets"], val: string) => void;
   onPatchPreset: (key: keyof StudioSettings["presets"], val: number) => void;
   onSaveSettings: () => void;
@@ -30,6 +42,13 @@ const PRESET_FIELDS: readonly { key: keyof StudioSettings["presets"]; label: str
   { key: "daylight", label: "Daylight" },
 ];
 
+const AWAY_WINDOWS = [15, 30, 45, 60] as const;
+const AWAY_STAY_OPTIONS: readonly { key: AwayModeSettings["activity_stay_preset"]; label: string }[] = [
+  { key: "short", label: "15–30m" },
+  { key: "normal", label: "20–45m" },
+  { key: "long", label: "30–60m" },
+];
+
 function describeRescueColor(snap: RescueLampSnapshot): string {
   if (snap.color_temp_kelvin) return ` · ${snap.color_temp_kelvin} K`;
   if (snap.white) return " · White";
@@ -49,6 +68,27 @@ export function renderSettingsView(
   const busy = Boolean(ui.busy);
   const dirty = isSettingsDirty(draft, state.settings);
   const rescueEntries = Object.entries(state.rescue_lamps);
+  const away = draft.away_mode ?? defaultAwayMode();
+  const savedAwayEnabled = Boolean(state.settings.away_mode?.enabled);
+  const activeSimSet = new Set(state.away_sim_active_entities ?? []);
+  const excludedSet = new Set(away.excluded_schedule_ids);
+  const activityEntitySet = new Set(away.activity_entities);
+  const knownDeviceIds = new Set(state.devices.devices.map((d) => d.entity_id));
+  const orphanActivityIds = away.activity_entities.filter((eid) => !knownDeviceIds.has(eid));
+
+  const toggleExcludedSchedule = (schedId: string) => {
+    const next = excludedSet.has(schedId)
+      ? away.excluded_schedule_ids.filter((id) => id !== schedId)
+      : [...away.excluded_schedule_ids, schedId];
+    cb.onPatchAwayMode({ excluded_schedule_ids: next });
+  };
+
+  const toggleActivityEntity = (entityId: string) => {
+    const next = activityEntitySet.has(entityId)
+      ? away.activity_entities.filter((id) => id !== entityId)
+      : [...away.activity_entities, entityId];
+    cb.onPatchAwayMode({ activity_entities: next });
+  };
 
   const handleFileImport = (e: Event) => {
     const input = e.target as HTMLInputElement;
@@ -80,6 +120,226 @@ export function renderSettingsView(
             </div>
           `
         : nothing}
+
+      <!-- Away Mode -->
+      <div class="ed-card" id="ss-away-mode-card">
+        <div class="ed-inline">
+          <div class="ed-card-title">
+            <ha-icon icon="mdi:shield-home-outline"></ha-icon>
+            <span>Away Mode</span>
+            ${savedAwayEnabled ? html`<span class="sc-pill indigo">Active</span>` : nothing}
+          </div>
+          <input
+            type="checkbox"
+            class="ss-switch"
+            aria-label="Enable Away Mode"
+            .checked=${readonly ? savedAwayEnabled : away.enabled}
+            ?disabled=${busy}
+            @change=${(e: Event) => {
+              const checked = (e.target as HTMLInputElement).checked;
+              if (readonly) {
+                cb.onToggleAwayMode(checked);
+              } else {
+                cb.onPatchAwayMode({ enabled: checked });
+              }
+            }}
+          />
+        </div>
+        <div class="sc-meta">
+          Randomise daily schedule times and simulate natural room activity while away. Also
+          controllable via <code>switch.schedule_studio_away_mode</code>.
+        </div>
+
+        <label class="st-toggle-row">
+          <span class="ed-row-label">Randomise schedule times</span>
+          <input
+            type="checkbox"
+            class="ss-switch"
+            .checked=${away.randomize_enabled}
+            ?disabled=${readonly}
+            @change=${(e: Event) =>
+              cb.onPatchAwayMode({ randomize_enabled: (e.target as HTMLInputElement).checked })}
+          />
+        </label>
+
+        ${away.randomize_enabled
+          ? html`
+              <div class="ed-field">
+                <label>Daily Random Window (each schedule gets its own offset)</label>
+                <div class="ss-seg equal">
+                  ${AWAY_WINDOWS.map(
+                    (mins) => html`
+                      <button
+                        type="button"
+                        class="ss-seg-btn ${away.randomize_window_min === mins ? "active" : ""}"
+                        ?disabled=${readonly}
+                        @click=${() => cb.onPatchAwayMode({ randomize_window_min: mins })}
+                      >
+                        ±${mins}m
+                      </button>
+                    `,
+                  )}
+                </div>
+              </div>
+
+              ${state.schedules.length > 0
+                ? html`
+                    <div class="ed-field">
+                      <label>Keep Exact (exclude from randomising)</label>
+                      <div class="dp-grid">
+                        ${state.schedules.map((s) => {
+                          const isExcluded = excludedSet.has(s.id);
+                          return html`
+                            <button
+                              type="button"
+                              class="dp-chip ${isExcluded ? "selected" : ""}"
+                              ?disabled=${readonly}
+                              @click=${() => toggleExcludedSchedule(s.id)}
+                            >
+                              <span>${s.name}</span>
+                              ${isExcluded ? html`<span class="dp-chip-tag">Exact</span>` : nothing}
+                            </button>
+                          `;
+                        })}
+                      </div>
+                    </div>
+                  `
+                : nothing}
+            `
+          : nothing}
+
+        <label class="st-toggle-row">
+          <span class="ed-row-label">Simulate room activity</span>
+          <input
+            type="checkbox"
+            class="ss-switch"
+            .checked=${away.activity_enabled}
+            ?disabled=${readonly}
+            @change=${(e: Event) =>
+              cb.onPatchAwayMode({ activity_enabled: (e.target as HTMLInputElement).checked })}
+          />
+        </label>
+
+        ${away.activity_enabled
+          ? html`
+              <div class="ed-two-col">
+                <div class="ed-field">
+                  <label>Window Starts</label>
+                  <div class="ss-seg equal">
+                    <button
+                      type="button"
+                      class="ss-seg-btn ${away.activity_start_type === "sunset" ? "active" : ""}"
+                      ?disabled=${readonly}
+                      @click=${() => cb.onPatchAwayMode({ activity_start_type: "sunset" })}
+                    >
+                      Sunset (${state.sun_times.sunset})
+                    </button>
+                    <button
+                      type="button"
+                      class="ss-seg-btn ${away.activity_start_type === "time" ? "active" : ""}"
+                      ?disabled=${readonly}
+                      @click=${() => cb.onPatchAwayMode({ activity_start_type: "time" })}
+                    >
+                      Fixed Time
+                    </button>
+                  </div>
+                  ${away.activity_start_type === "time"
+                    ? html`
+                        <input
+                          class="ed-input"
+                          type="time"
+                          .value=${away.activity_start_time}
+                          ?disabled=${readonly}
+                          @change=${(e: Event) =>
+                            cb.onPatchAwayMode({
+                              activity_start_time: (e.target as HTMLInputElement).value,
+                            })}
+                        />
+                      `
+                    : nothing}
+                </div>
+                <div class="ed-field">
+                  <label>Window Ends</label>
+                  <input
+                    class="ed-input"
+                    type="time"
+                    .value=${away.activity_end_time}
+                    ?disabled=${readonly}
+                    @change=${(e: Event) =>
+                      cb.onPatchAwayMode({
+                        activity_end_time: (e.target as HTMLInputElement).value,
+                      })}
+                  />
+                  <span class="sc-meta">Overnight end times (e.g. 00:30) supported.</span>
+                </div>
+              </div>
+
+              <div class="ed-field">
+                <label>Stay Duration (natural room visits)</label>
+                <div class="ss-seg equal">
+                  ${AWAY_STAY_OPTIONS.map(
+                    (opt) => html`
+                      <button
+                        type="button"
+                        class="ss-seg-btn ${away.activity_stay_preset === opt.key ? "active" : ""}"
+                        ?disabled=${readonly}
+                        @click=${() => cb.onPatchAwayMode({ activity_stay_preset: opt.key })}
+                      >
+                        ${opt.label}
+                      </button>
+                    `,
+                  )}
+                </div>
+              </div>
+
+              <div class="ed-field">
+                <label>Lights to Simulate (${away.activity_entities.length} selected)</label>
+                ${state.devices.devices.length === 0 && orphanActivityIds.length === 0
+                  ? html`<div class="sc-meta">No lights discovered yet.</div>`
+                  : html`
+                      <div class="dp-grid">
+                        ${state.devices.devices.map((d) => {
+                          const selected = activityEntitySet.has(d.entity_id);
+                          const activeNow = activeSimSet.has(d.entity_id);
+                          return html`
+                            <button
+                              type="button"
+                              class="dp-chip ${selected ? "selected" : ""} ${!d.available ? "offline" : ""}"
+                              ?disabled=${readonly}
+                              @click=${() => toggleActivityEntity(d.entity_id)}
+                            >
+                              <span>${d.name}</span>
+                              ${activeNow
+                                ? html`<span class="dp-chip-tag">Active</span>`
+                                : !d.available
+                                  ? html`<span class="dp-chip-tag">Offline</span>`
+                                  : nothing}
+                            </button>
+                          `;
+                        })}
+                        ${orphanActivityIds.map(
+                          (eid) => html`
+                            <button
+                              type="button"
+                              class="dp-chip selected offline"
+                              ?disabled=${readonly}
+                              @click=${() => toggleActivityEntity(eid)}
+                            >
+                              <span>${eid}</span>
+                              <span class="dp-chip-tag">Missing</span>
+                            </button>
+                          `,
+                        )}
+                      </div>
+                    `}
+                <span class="sc-meta">
+                  Lights pause simulation if a real schedule fires on them and always restore to
+                  their true state when the window ends or Away Mode turns off.
+                </span>
+              </div>
+            `
+          : nothing}
+      </div>
 
       <!-- Time-of-Day Buckets -->
       <div class="ed-card">

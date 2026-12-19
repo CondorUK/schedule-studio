@@ -8,6 +8,8 @@ import {
   bucketSchedules,
   buildTimelineBars,
   createEmptyDraft,
+  defaultAwayMode,
+  describeAwayModeSummary,
   describeSkipAction,
   findClampedDevices,
   formatFadeDuration,
@@ -363,6 +365,41 @@ test("validateDraft catches missing name, days, and devices and isSettingsDirty 
       SETTINGS,
     ),
     true,
+  );
+
+  const withAway: StudioSettings = { ...SETTINGS, away_mode: defaultAwayMode() };
+  assert.equal(isSettingsDirty(structuredClone(withAway), withAway), false);
+  assert.equal(
+    isSettingsDirty(
+      { ...withAway, away_mode: { ...defaultAwayMode(), enabled: true, randomize_window_min: 45 } },
+      withAway,
+    ),
+    true,
+  );
+
+  assert.equal(
+    describeAwayModeSummary(
+      {
+        ...defaultAwayMode(),
+        enabled: true,
+        randomize_enabled: true,
+        randomize_window_min: 30,
+        activity_enabled: true,
+        activity_start_type: "sunset",
+        activity_end_time: "23:00",
+        activity_entities: ["light.a", "light.b"],
+      },
+      1,
+      "18:42",
+    ),
+    "±30m random times · Activity Sunset (18:42) → 23:00 (2 lights · 1 active now)",
+  );
+  assert.equal(
+    describeAwayModeSummary(
+      { ...defaultAwayMode(), enabled: true, randomize_enabled: false, activity_enabled: false },
+      0,
+    ),
+    "Enabled (no rules active yet)",
   );
 });
 

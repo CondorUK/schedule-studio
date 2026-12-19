@@ -11,6 +11,8 @@ from typing import Any
 
 from .const import (
     ACTION_ON,
+    AWAY_START_SUNSET,
+    AWAY_STAY_NORMAL,
     DEFAULT_BRIGHTNESS,
     DEFAULT_COLOR_TEMP,
     DEFAULT_FADE_DURATION,
@@ -30,6 +32,9 @@ from .const import (
     SKIP_MODE_OFF_ONLY,
     TRIGGER_TIME,
     VALID_ACTIONS,
+    VALID_AWAY_START_TYPES,
+    VALID_AWAY_STAY_PRESETS,
+    VALID_AWAY_WINDOWS,
     VALID_FADE_TYPES,
     VALID_SKIP_MODES,
     VALID_TRIGGER_TYPES,
@@ -139,6 +144,50 @@ def _normalize_days(raw: Any) -> list[str]:
     return [day for day in WEEKDAYS if day in lowered]
 
 
+def default_away_mode() -> dict[str, Any]:
+    """Return default Away Mode configuration."""
+    return {
+        "enabled": False,
+        "randomize_enabled": True,
+        "randomize_window_min": 30,
+        "excluded_schedule_ids": [],
+        "activity_enabled": False,
+        "activity_start_type": AWAY_START_SUNSET,
+        "activity_start_time": "19:00",
+        "activity_end_time": "23:00",
+        "activity_stay_preset": AWAY_STAY_NORMAL,
+        "activity_entities": [],
+        "seed": uuid.uuid4().hex[:8],
+    }
+
+
+def normalize_away_mode(raw: Any) -> dict[str, Any]:
+    """Normalize Away Mode settings dict cleanly."""
+    result = default_away_mode()
+    if not isinstance(raw, Mapping):
+        return result
+    result["enabled"] = bool(raw.get("enabled", False))
+    result["randomize_enabled"] = bool(raw.get("randomize_enabled", True))
+    raw_win = _clamp_int(raw.get("randomize_window_min"), 15, 60, 30)
+    # Snap to nearest valid preset window (15, 30, 45, 60)
+    result["randomize_window_min"] = min(VALID_AWAY_WINDOWS, key=lambda w: abs(w - raw_win))
+    result["excluded_schedule_ids"] = _dedupe_str_list(raw.get("excluded_schedule_ids", []))
+    result["activity_enabled"] = bool(raw.get("activity_enabled", False))
+    result["activity_start_type"] = _enum(
+        raw.get("activity_start_type"), VALID_AWAY_START_TYPES, AWAY_START_SUNSET
+    )
+    result["activity_start_time"] = _opt_hhmm(raw.get("activity_start_time")) or "19:00"
+    result["activity_end_time"] = _opt_hhmm(raw.get("activity_end_time")) or "23:00"
+    result["activity_stay_preset"] = _enum(
+        raw.get("activity_stay_preset"), VALID_AWAY_STAY_PRESETS, AWAY_STAY_NORMAL
+    )
+    result["activity_entities"] = _dedupe_str_list(raw.get("activity_entities", []))
+    seed = str(raw.get("seed") or "").strip()
+    if seed:
+        result["seed"] = seed[:16]
+    return result
+
+
 def default_settings() -> dict[str, Any]:
     """Return a fresh copy of v1.0 global settings defaults."""
     return {
@@ -155,6 +204,7 @@ def default_settings() -> dict[str, Any]:
         "kelvin_range_override": False,
         "kelvin_min": None,
         "kelvin_max": None,
+        "away_mode": default_away_mode(),
     }
 
 
@@ -200,6 +250,7 @@ def normalize_settings(raw: Mapping[str, Any] | None) -> dict[str, Any]:
             kmax = min(MAX_KELVIN_BOUND, kmin + 100)
         result["kelvin_min"] = kmin
         result["kelvin_max"] = kmax
+    result["away_mode"] = normalize_away_mode(raw.get("away_mode"))
 
     for key in RESERVED_SETTINGS_KEYS:
         if key in raw:
@@ -367,6 +418,7 @@ def default_store_data() -> dict[str, Any]:
         "deleted_schedules": [],
         "settings": default_settings(),
         "rescue_lamps": {},
+        "away_sim": {"window_key": "", "lamps": {}, "next_start_at": ""},
         "run_log": [],
     }
 
@@ -421,10 +473,26 @@ def normalize_store_data(raw: Mapping[str, Any] | None) -> dict[str, Any]:
         if isinstance(entry, Mapping)
     ]
 
+    raw_away_sim = raw.get("away_sim")
+    if isinstance(raw_away_sim, Mapping):
+        raw_lamps = raw_away_sim.get("lamps")
+        away_sim = {
+            "window_key": str(raw_away_sim.get("window_key") or ""),
+            "lamps": {
+                str(eid): copy.deepcopy(dict(entry))
+                for eid, entry in (raw_lamps.items() if isinstance(raw_lamps, Mapping) else [])
+                if isinstance(eid, str) and isinstance(entry, Mapping)
+            },
+            "next_start_at": str(raw_away_sim.get("next_start_at") or ""),
+        }
+    else:
+        away_sim = {"window_key": "", "lamps": {}, "next_start_at": ""}
+
     return {
         "schedules": schedules,
         "deleted_schedules": deleted_schedules,
         "settings": normalize_settings(raw.get("settings")),
         "rescue_lamps": rescue_lamps,
+        "away_sim": away_sim,
         "run_log": run_log,
     }

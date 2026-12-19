@@ -18,14 +18,24 @@ async def async_setup_entry(
     entry: ScheduleStudioConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    """Set up dynamic per-schedule switch entities."""
+    """Set up Away Mode switch and dynamic per-schedule switch entities."""
     runtime = entry.runtime_data
     ent_reg = er.async_get(hass)
 
+    away_switch = AwayModeSwitch(runtime)
+    async_add_entities([away_switch])
+
     if not runtime.expose_schedule_switches:
         for reg_entry in list(er.async_entries_for_config_entry(ent_reg, entry.entry_id)):
-            if reg_entry.domain == "switch":
+            if reg_entry.domain == "switch" and reg_entry.unique_id.startswith(
+                f"{DOMAIN}_schedule_"
+            ):
                 ent_reg.async_remove(reg_entry.entity_id)
+        entry.async_on_unload(
+            runtime.add_update_listener(
+                lambda: away_switch.async_write_ha_state() if away_switch.hass else None
+            )
+        )
         return
 
     entities: dict[str, ScheduleSwitchEntity] = {}
@@ -61,9 +71,50 @@ async def async_setup_entry(
         for removed_id in set(entities) - active_ids:
             removed_ent = entities.pop(removed_id)
             hass.async_create_task(_async_remove_switch(removed_ent))
+        if away_switch.hass is not None:
+            away_switch.async_write_ha_state()
 
     _sync_switches()
     entry.async_on_unload(runtime.add_update_listener(_sync_switches))
+
+
+class AwayModeSwitch(SwitchEntity):
+    """Switch entity controlling Schedule Studio Away Mode."""
+
+    _attr_has_entity_name = True
+    _attr_should_poll = False
+    _attr_name = "Away Mode"
+    _attr_unique_id = f"{DOMAIN}_away_mode"
+
+    def __init__(self, runtime: ScheduleStudioRuntime) -> None:
+        self._runtime = runtime
+        self._attr_device_info = runtime.device_info
+
+    @property
+    def icon(self) -> str:
+        return "mdi:shield-home" if self.is_on else "mdi:shield-home-outline"
+
+    @property
+    def is_on(self) -> bool:
+        away = self._runtime.store.settings.get("away_mode") or {}
+        return bool(away.get("enabled", False))
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        away = self._runtime.store.settings.get("away_mode") or {}
+        return {
+            "randomize_enabled": bool(away.get("randomize_enabled", True)),
+            "randomize_window_min": int(away.get("randomize_window_min", 30)),
+            "activity_enabled": bool(away.get("activity_enabled", False)),
+            "activity_entities": list(away.get("activity_entities") or []),
+            "simulating_now": self._runtime.scheduler.away_sim.active_entities,
+        }
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self._runtime.scheduler.async_set_away_mode(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self._runtime.scheduler.async_set_away_mode(False)
 
 
 class ScheduleSwitchEntity(SwitchEntity):

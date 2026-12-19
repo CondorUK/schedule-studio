@@ -1,4 +1,5 @@
 import type {
+  AwayModeSettings,
   ConflictItem,
   DeviceItem,
   KelvinRangeInfo,
@@ -703,7 +704,47 @@ const COMPARED_SETTINGS_FIELDS: readonly (keyof StudioSettings)[] = [
   "kelvin_range_override",
   "kelvin_min",
   "kelvin_max",
+  "away_mode",
 ];
+
+export function defaultAwayMode(): AwayModeSettings {
+  return {
+    enabled: false,
+    randomize_enabled: true,
+    randomize_window_min: 30,
+    excluded_schedule_ids: [],
+    activity_enabled: false,
+    activity_start_type: "sunset",
+    activity_start_time: "19:00",
+    activity_end_time: "23:00",
+    activity_stay_preset: "normal",
+    activity_entities: [],
+  };
+}
+
+export function describeAwayModeSummary(
+  away: AwayModeSettings | undefined,
+  activeSimCount: number,
+  sunsetHhmm?: string,
+): string {
+  if (!away) return "";
+  const parts: string[] = [];
+  if (away.randomize_enabled) {
+    parts.push(`±${away.randomize_window_min}m random times`);
+  }
+  if (away.activity_enabled && away.activity_entities.length > 0) {
+    const startLbl =
+      away.activity_start_type === "sunset"
+        ? `Sunset${sunsetHhmm ? ` (${sunsetHhmm})` : ""}`
+        : away.activity_start_time;
+    const count = away.activity_entities.length;
+    const activeNote = activeSimCount > 0 ? ` · ${activeSimCount} active now` : "";
+    parts.push(
+      `Activity ${startLbl} → ${away.activity_end_time} (${count} light${count === 1 ? "" : "s"}${activeNote})`,
+    );
+  }
+  return parts.length > 0 ? parts.join(" · ") : "Enabled (no rules active yet)";
+}
 
 export function isSettingsDirty(draft: StudioSettings, saved: StudioSettings): boolean {
   for (const field of COMPARED_SETTINGS_FIELDS) {
@@ -722,6 +763,8 @@ export function serializeScheduleForUpsert(draft: ScheduleItem): Record<string, 
     resolved_start_time: _resolvedStart,
     resolved_off_time: _resolvedOff,
     resolved_entities: _resolvedEntities,
+    away_jitter_start_min: _awayJitterStart,
+    away_jitter_off_min: _awayJitterOff,
     clamp_warning: _clampWarning,
     next_run: _nextRun,
     next_run_leg: _nextRunLeg,

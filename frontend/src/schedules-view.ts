@@ -157,6 +157,14 @@ export function renderSchedulesView(
                             ${sched.override_active && sched.next_override
                               ? html`<span class="sc-pill">${formatOverrideBadge(sched, state.sun_times.date)}</span>`
                               : nothing}
+                            ${!sched.skip_active &&
+                            !sched.override_active &&
+                            state.settings.away_mode?.enabled &&
+                            sched.away_jitter_start_min
+                              ? html`<span class="sc-pill indigo">
+                                  Away ${sched.away_jitter_start_min > 0 ? `+${sched.away_jitter_start_min}` : sched.away_jitter_start_min}m
+                                </span>`
+                              : nothing}
                             ${sched.clamp_warning
                               ? html`<span class="sc-pill amber">Clamp warning</span>`
                               : nothing}
@@ -312,6 +320,12 @@ export function renderSchedulesView(
                           ${entry.shadow ? html`<span class="sc-pill amber">Shadow</span>` : nothing}
                           ${entry.skipped ? html`<span class="sc-pill">Skipped</span>` : nothing}
                           ${entry.overridden ? html`<span class="sc-pill">One-time</span>` : nothing}
+                          ${entry.away_sim ? html`<span class="sc-pill indigo">Away Sim</span>` : nothing}
+                          ${entry.away_jitter_min
+                            ? html`<span class="sc-pill indigo">
+                                Away ${entry.away_jitter_min > 0 ? `+${entry.away_jitter_min}` : entry.away_jitter_min}m
+                              </span>`
+                            : nothing}
                         </div>
                         <span class="sc-meta">${formatLogTime(entry.timestamp)}</span>
                       </div>

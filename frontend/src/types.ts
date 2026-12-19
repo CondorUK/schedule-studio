@@ -54,6 +54,8 @@ export interface ScheduleItem {
   resolved_start_time?: string;
   resolved_off_time?: string | null;
   resolved_entities?: string[];
+  away_jitter_start_min?: number;
+  away_jitter_off_min?: number;
   clamp_warning?: boolean;
   next_run?: string | null;
   next_run_leg?: "start" | "off" | null;
@@ -64,6 +66,20 @@ export interface ScheduleItem {
 export interface DeletedScheduleItem extends ScheduleItem {
   deleted_at?: string;
   deleted_reason?: string;
+}
+
+export interface AwayModeSettings {
+  enabled: boolean;
+  randomize_enabled: boolean;
+  randomize_window_min: number;
+  excluded_schedule_ids: string[];
+  activity_enabled: boolean;
+  activity_start_type: "sunset" | "time";
+  activity_start_time: string;
+  activity_end_time: string;
+  activity_stay_preset: "short" | "normal" | "long";
+  activity_entities: string[];
+  seed?: string;
 }
 
 export interface StudioSettings {
@@ -90,6 +106,7 @@ export interface StudioSettings {
   kelvin_range_override?: boolean;
   kelvin_min?: number | null;
   kelvin_max?: number | null;
+  away_mode?: AwayModeSettings;
 }
 
 export interface ConflictItem {
@@ -136,6 +153,8 @@ export interface RunLogEntry {
   skipped: boolean;
   force_preview: boolean;
   overridden?: boolean;
+  away_sim?: boolean;
+  away_jitter_min?: number;
 }
 
 export interface DeviceItem {
@@ -223,6 +242,7 @@ export interface StudioState {
   run_log: RunLogEntry[];
   conflicts: ConflictItem[];
   active_fades: ActiveFadeItem[];
+  away_sim_active_entities?: string[];
   next_run: {
     schedule_id: string;
     schedule_name: string;

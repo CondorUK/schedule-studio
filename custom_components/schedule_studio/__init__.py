@@ -22,6 +22,7 @@ from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.util import dt as dt_util
 
+from .away_mode import resolve_effective_schedule_times
 from .conflicts import detect_conflicts
 from .const import (
     ACTION_ON,
@@ -54,7 +55,6 @@ from .models import format_hhmm
 from .rescue import FadeRescueManager
 from .scheduler import ScheduleStudioScheduler
 from .store import ScheduleStore
-from .sun_utils import resolve_schedule_off, resolve_schedule_start
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -187,8 +187,9 @@ class ScheduleStudioRuntime:
         """Compute resolved start/off times, clamp warning, next_run, and resolved entities."""
         now_local = dt_util.as_local(now or dt_util.now())
         today = now_local.date()
-        start_res = resolve_schedule_start(self.hass, schedule, today, self.scheduler.sun_cache)
-        off_res = resolve_schedule_off(self.hass, schedule, today, self.scheduler.sun_cache)
+        start_res, off_res, start_jit, off_jit = resolve_effective_schedule_times(
+            self.hass, schedule, today, self.store.settings, self.scheduler.sun_cache
+        )
         nxt = self.scheduler.get_schedule_next_run(schedule, now=now_local)
         resolved_entities = resolve_schedule_entities(
             self.hass,
@@ -199,6 +200,8 @@ class ScheduleStudioRuntime:
         return {
             "resolved_start_time": start_res.hhmm,
             "resolved_off_time": off_res.hhmm if off_res is not None else None,
+            "away_jitter_start_min": start_jit,
+            "away_jitter_off_min": off_jit,
             "clamp_warning": bool(
                 start_res.clamp_warning or (off_res is not None and off_res.clamp_warning)
             ),
@@ -252,6 +255,7 @@ class ScheduleStudioRuntime:
             "run_log": list(self.store.run_log),
             "conflicts": conflicts,
             "active_fades": self.fade_engine.active_fades,
+            "away_sim_active_entities": self.scheduler.away_sim.active_entities,
             "next_run": self.scheduler.get_global_next_run(now=now_local),
             "sun_times": {
                 "date": today.isoformat(),

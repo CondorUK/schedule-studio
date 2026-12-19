@@ -5,6 +5,8 @@ import { renderEditorView } from "./editor-view.ts";
 import {
   addMinutesHhmm,
   createEmptyDraft,
+  defaultAwayMode,
+  describeAwayModeSummary,
   describeSkipAction,
   isDraftDirty,
   isSettingsDirty,
@@ -416,9 +418,92 @@ export class ScheduleStudioCard extends LitElement {
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
+  private _openAwaySettings(): void {
+    const st = this._studio;
+    if (!st || this.config.hide_settings) return;
+    const go = () => {
+      if (this._tab !== "settings") {
+        this._draft = null;
+        this._editingSavedId = null;
+        this._editorValidation = false;
+        this._settingsDraft = structuredClone(st.settings);
+        this._tab = "settings";
+      }
+      requestAnimationFrame(() => {
+        const el = this.renderRoot.querySelector<HTMLElement>("#ss-away-mode-card");
+        el?.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+    };
+    if (this._tab === "settings") {
+      go();
+    } else {
+      this._runAfterDirtyCheck(go);
+    }
+  }
+
+  private async _toggleAwayMode(enabled: boolean): Promise<void> {
+    await this._withBusy(async () => {
+      const res = await this._send<{ settings: StudioSettings }>({
+        type: "schedule_studio/set_away_mode",
+        enabled,
+      });
+      if (res) {
+        if (this._settingsDraft && res.settings.away_mode) {
+          this._settingsDraft = {
+            ...this._settingsDraft,
+            away_mode: structuredClone(res.settings.away_mode),
+          };
+        }
+        this._showToast("info", enabled ? "Away Mode turned on." : "Away Mode turned off.");
+      }
+    });
+  }
+
   private _renderHeaderBanners(st: StudioState) {
+    const away = st.settings.away_mode;
+    const canOpenAwaySettings = !this.config.hide_settings;
+    const activeSimCount = st.away_sim_active_entities?.length ?? 0;
+
     return html`
       <div class="ss-banners">
+        ${away?.enabled
+          ? html`
+              <div
+                class="ss-banner indigo ${canOpenAwaySettings ? "clickable" : ""}"
+                role=${canOpenAwaySettings ? "button" : nothing}
+                tabindex=${canOpenAwaySettings ? "0" : nothing}
+                @click=${() => {
+                  if (canOpenAwaySettings) this._openAwaySettings();
+                }}
+                @keydown=${(e: KeyboardEvent) => {
+                  if (canOpenAwaySettings && (e.key === "Enter" || e.key === " ")) {
+                    e.preventDefault();
+                    this._openAwaySettings();
+                  }
+                }}
+              >
+                <div class="ss-banner-main">
+                  <ha-icon icon="mdi:shield-home-outline"></ha-icon>
+                  <div>
+                    <strong>Away Mode is active</strong>
+                    <div>${describeAwayModeSummary(away, activeSimCount, st.sun_times.sunset)}</div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  class="ss-btn sm"
+                  ?disabled=${this._busy}
+                  @click=${(e: Event) => {
+                    e.stopPropagation();
+                    void this._toggleAwayMode(false);
+                  }}
+                >
+                  Turn Off
+                </button>
+              </div>
+            `
+          : nothing}
+
         ${st.options.shadow_mode
           ? html`
               <div class="ss-banner amber">
@@ -1218,6 +1303,15 @@ export class ScheduleStudioCard extends LitElement {
                           const cur = this._settingsDraft ?? structuredClone(st.settings);
                           this._settingsDraft = { ...cur, ...patch };
                         },
+                        onPatchAwayMode: (patch) => {
+                          const cur = this._settingsDraft ?? structuredClone(st.settings);
+                          const curAway = cur.away_mode ?? defaultAwayMode();
+                          this._settingsDraft = {
+                            ...cur,
+                            away_mode: { ...curAway, ...patch },
+                          };
+                        },
+                        onToggleAwayMode: (enabled) => void this._toggleAwayMode(enabled),
                         onPatchBucket: (key, val) => {
                           const cur = this._settingsDraft ?? structuredClone(st.settings);
                           this._settingsDraft = {

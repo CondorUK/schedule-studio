@@ -11,6 +11,7 @@ from homeassistant.core import CALLBACK_TYPE, HomeAssistant
 from homeassistant.helpers.event import async_track_time_change
 from homeassistant.util import dt as dt_util
 
+from .away_mode import AwayActivitySimulator, resolve_effective_schedule_times
 from .const import ACTION_OFF, ACTION_ON, EVENT_TRIGGERED, SKIP_MODE_CYCLE, WEEKDAYS
 from .discovery import resolve_schedule_entities
 from .fade_engine import FadeEngine
@@ -57,6 +58,7 @@ class ScheduleStudioScheduler:
         fade_engine: FadeEngine,
         *,
         sun_cache: SunCache | None = None,
+        away_sim: AwayActivitySimulator | None = None,
         is_shadow_mode: Callable[[], bool] | None = None,
         on_recalculate: Callable[[], None] | None = None,
     ) -> None:
@@ -65,6 +67,15 @@ class ScheduleStudioScheduler:
         self._fade_engine = fade_engine
         self._sun_cache = sun_cache or SunCache()
         self._is_shadow_mode = is_shadow_mode or (lambda: False)
+        self._away_sim = away_sim or AwayActivitySimulator(
+            hass,
+            store,
+            sun_cache=self._sun_cache,
+            is_shadow_mode=self._is_shadow_mode,
+            get_active_fade_entities=lambda: {
+                eid for f in fade_engine.active_fades for eid in f.get("entities", [])
+            },
+        )
         self._on_recalculate = on_recalculate
         self._unsub_minute: CALLBACK_TYPE | None = None
         self._unsub_daily: CALLBACK_TYPE | None = None
@@ -73,6 +84,11 @@ class ScheduleStudioScheduler:
     def sun_cache(self) -> SunCache:
         """Return the daily sun cache."""
         return self._sun_cache
+
+    @property
+    def away_sim(self) -> AwayActivitySimulator:
+        """Return the Away Mode activity simulator."""
+        return self._away_sim
 
     async def async_start(self) -> None:
         """Recalculate immediately and subscribe to minute-boundary & 00:01 daily ticks."""
@@ -108,8 +124,23 @@ class ScheduleStudioScheduler:
         self._sun_cache.get_sun_times(self._hass, now_local.date())
         await self.async_sweep_expired_one_offs(now_local)
         await self.async_clear_expired_skips(now_local)
+        await self._away_sim.async_tick(now_local)
         if notify and self._on_recalculate is not None:
             self._on_recalculate()
+
+    async def async_set_away_mode(
+        self, enabled: bool, *, now: datetime | None = None
+    ) -> dict[str, Any]:
+        """Toggle Away Mode on or off (immediately restoring simulated lights when turned off)."""
+        now_local = dt_util.as_local(now or dt_util.now())
+        updated_settings = await self._store.async_update_settings(
+            {"away_mode": {"enabled": bool(enabled)}}
+        )
+        if not enabled:
+            await self._away_sim.async_restore_all(now_local, reason="away off")
+        else:
+            await self._away_sim.async_tick(now_local)
+        return updated_settings
 
     async def async_sweep_expired_one_offs(self, now: datetime | None = None) -> list[str]:
         """Retire past-due One-Off schedules into deleted_schedules as 'Expired <d Mon HH:MM>'."""
@@ -168,8 +199,9 @@ class ScheduleStudioScheduler:
             is_one_off = bool(sched.get("is_one_off", False))
             days = set(sched.get("days") or [])
 
-            start_res = resolve_schedule_start(self._hass, sched, today, self._sun_cache)
-            off_res = resolve_schedule_off(self._hass, sched, today, self._sun_cache)
+            start_res, off_res, start_jit, off_jit = resolve_effective_schedule_times(
+                self._hass, sched, today, self._store.settings, self._sun_cache
+            )
 
             # 1. Start leg check
             start_day_match = (
@@ -184,7 +216,9 @@ class ScheduleStudioScheduler:
                     pass
                 else:
                     # CRITICAL INVARIANT: await execution dispatch BEFORE retiring a One-Off
-                    await self._async_dispatch_leg(sched, leg="start", now=now_local)
+                    await self._async_dispatch_leg(
+                        sched, leg="start", now=now_local, away_jitter_min=start_jit
+                    )
                     if is_one_off and off_res is None:
                         await self._store.async_soft_delete_schedule(
                             sched_id,
@@ -210,8 +244,9 @@ class ScheduleStudioScheduler:
                     if is_one_off
                     else (yesterday_day in days)
                 ):
-                    start_y = resolve_schedule_start(self._hass, sched, yesterday, self._sun_cache)
-                    off_y = resolve_schedule_off(self._hass, sched, yesterday, self._sun_cache)
+                    start_y, off_y, _, _ = resolve_effective_schedule_times(
+                        self._hass, sched, yesterday, self._store.settings, self._sun_cache
+                    )
                     overnight_due = off_res.minutes < start_y.minutes or (
                         off_y is not None and off_y.minutes < start_y.minutes
                     )
@@ -227,7 +262,9 @@ class ScheduleStudioScheduler:
                         pass
                     else:
                         # CRITICAL INVARIANT: await execution dispatch BEFORE retiring a One-Off
-                        await self._async_dispatch_leg(sched, leg="off", now=now_local)
+                        await self._async_dispatch_leg(
+                            sched, leg="off", now=now_local, away_jitter_min=off_jit
+                        )
                         if is_one_off:
                             await self._store.async_soft_delete_schedule(
                                 sched_id,
@@ -255,6 +292,7 @@ class ScheduleStudioScheduler:
                     await self._async_dispatch_leg(sched, leg="off", now=now_local, overridden=True)
 
         await self.async_clear_expired_skips(now_local)
+        await self._away_sim.async_tick(now_local)
 
     async def _async_log_run(
         self,
@@ -266,6 +304,7 @@ class ScheduleStudioScheduler:
         skipped: bool = False,
         force_preview: bool = False,
         overridden: bool = False,
+        away_jitter_min: int = 0,
         entities: list[str] | None = None,
     ) -> str:
         action = str(schedule.get("action") or ACTION_ON) if leg == "start" else ACTION_OFF
@@ -286,6 +325,7 @@ class ScheduleStudioScheduler:
                 "skipped": skipped,
                 "force_preview": force_preview,
                 "overridden": overridden,
+                "away_jitter_min": away_jitter_min,
             }
         )
         return action
@@ -298,6 +338,7 @@ class ScheduleStudioScheduler:
         now: datetime,
         force_preview: bool = False,
         overridden: bool = False,
+        away_jitter_min: int = 0,
     ) -> Any:
         """Dispatch a schedule leg (honoring Shadow Mode unless force_preview=True)."""
         shadow = self._is_shadow_mode() and not force_preview
@@ -309,8 +350,19 @@ class ScheduleStudioScheduler:
             shadow=shadow,
             force_preview=force_preview,
             overridden=overridden,
+            away_jitter_min=away_jitter_min,
             entities=resolved_entities,
         )
+
+        # Keep Away Mode activity simulation baseline in sync with scheduled actions
+        if resolved_entities:
+            await self._away_sim.async_on_schedule_action(
+                resolved_entities,
+                action=action,
+                now=now,
+                brightness=int(schedule.get("brightness", 100)) if action == ACTION_ON else None,
+                color_temp=schedule.get("color_temp") if action == ACTION_ON else None,
+            )
 
         self._hass.bus.async_fire(
             EVENT_TRIGGERED,
@@ -428,7 +480,9 @@ class ScheduleStudioScheduler:
     ) -> list[tuple[datetime, str]]:
         """Collect upcoming Start and paired Auto-Off datetimes for a single scheduled date."""
         candidates: list[tuple[datetime, str]] = []
-        start_res = resolve_schedule_start(self._hass, schedule, cand_date, self._sun_cache)
+        start_res, off_res, _, _ = resolve_effective_schedule_times(
+            self._hass, schedule, cand_date, self._store.settings, self._sun_cache
+        )
 
         if include_start and (
             not check_skips
@@ -441,15 +495,15 @@ class ScheduleStudioScheduler:
             if start_dt > now_local:
                 candidates.append((start_dt, "start"))
 
-        off_res = resolve_schedule_off(self._hass, schedule, cand_date, self._sun_cache)
         if off_res is not None:
             is_overnight = off_res.minutes < start_res.minutes
             off_date = cand_date + timedelta(days=1) if is_overnight else cand_date
-            off_actual = (
-                resolve_schedule_off(self._hass, schedule, off_date, self._sun_cache)
-                if is_overnight
-                else off_res
-            )
+            if is_overnight:
+                _, off_actual, _, _ = resolve_effective_schedule_times(
+                    self._hass, schedule, off_date, self._store.settings, self._sun_cache
+                )
+            else:
+                off_actual = off_res
             if off_actual is not None and (
                 not check_skips
                 or (

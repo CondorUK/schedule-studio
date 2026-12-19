@@ -403,6 +403,26 @@ async def ws_update_settings(
     if (rt := _get_rt(hass, connection, msg["id"], admin=True)) is None:
         return
     updated = await rt.store.async_update_settings(msg["settings"])
+    await rt.scheduler.away_sim.async_tick()
+    connection.send_result(msg["id"], {"settings": updated})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/set_away_mode",
+        vol.Required("enabled"): bool,
+    }
+)
+@websocket_api.async_response
+async def ws_set_away_mode(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Toggle Away Mode on or off (permitted for all household roles)."""
+    if (rt := _get_rt(hass, connection, msg["id"])) is None:
+        return
+    updated = await rt.scheduler.async_set_away_mode(msg["enabled"])
     connection.send_result(msg["id"], {"settings": updated})
 
 
@@ -483,6 +503,7 @@ _ALL_COMMANDS = (
     ws_cancel_fade,
     ws_purge_deleted,
     ws_update_settings,
+    ws_set_away_mode,
     ws_clear_rescue,
     ws_export_json,
     ws_import_json,

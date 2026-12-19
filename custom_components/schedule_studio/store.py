@@ -50,6 +50,13 @@ class ScheduleStore:
         return self._data["rescue_lamps"]
 
     @property
+    def away_sim(self) -> dict[str, Any]:
+        """Return persisted Away Mode activity simulation state."""
+        return self._data.setdefault(
+            "away_sim", {"window_key": "", "lamps": {}, "next_start_at": ""}
+        )
+
+    @property
     def run_log(self) -> list[dict[str, Any]]:
         """Return recent run log entries (newest first)."""
         return self._data["run_log"]
@@ -253,7 +260,7 @@ class ScheduleStore:
         """Merge a settings patch (including nested buckets/presets) and persist."""
         merged = copy.deepcopy(self._data["settings"])
         for key, value in patch.items():
-            if key in ("buckets", "presets") and isinstance(value, Mapping):
+            if key in ("buckets", "presets", "away_mode") and isinstance(value, Mapping):
                 merged.setdefault(key, {}).update(value)
             else:
                 merged[key] = copy.deepcopy(value)
@@ -280,6 +287,18 @@ class ScheduleStore:
             self._data["rescue_lamps"] = {}
             await self.async_save()
         return count
+
+    async def async_set_away_sim(self, away_sim: Mapping[str, Any]) -> None:
+        """Persist updated Away Mode activity simulation state."""
+        self._data["away_sim"] = copy.deepcopy(dict(away_sim))
+        await self.async_save()
+
+    async def async_clear_away_sim(self) -> None:
+        """Clear persisted Away Mode activity simulation state if non-empty."""
+        cur = self.away_sim
+        if cur.get("window_key") or cur.get("lamps") or cur.get("next_start_at"):
+            self._data["away_sim"] = {"window_key": "", "lamps": {}, "next_start_at": ""}
+            await self.async_save()
 
     async def async_append_run_log(self, entry: Mapping[str, Any]) -> None:
         """Prepend an execution entry to the run log (capped at MAX_RUN_LOG_ENTRIES)."""
