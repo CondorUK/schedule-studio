@@ -581,6 +581,10 @@ export const studioStyles = css`
     background: rgba(var(--ss-indigo-rgb), 0.2);
     color: color-mix(in srgb, rgb(var(--ss-indigo-rgb)) 82%, var(--primary-text-color));
   }
+  .sc-pill.muted {
+    background: rgba(100, 116, 139, 0.16);
+    color: var(--secondary-text-color);
+  }
   @keyframes ssPulse {
     0%, 100% { opacity: 1; transform: scale(1); }
     50% { opacity: 0.4; transform: scale(0.82); }
@@ -1329,6 +1333,62 @@ export const studioStyles = css`
     gap: 12px;
     padding: 4px 0;
     cursor: pointer;
+  }
+  .st-away-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 9px 12px;
+    border-radius: 12px;
+    background: var(--ss-track);
+    font-size: 0.82rem;
+    color: var(--secondary-text-color);
+  }
+  .st-away-summary strong {
+    color: var(--primary-text-color);
+    font-weight: 600;
+  }
+  .st-away-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 12px 14px;
+    border-radius: 12px;
+    border: 1px solid var(--ss-border);
+    background: var(--ss-surface-soft);
+    transition: opacity 0.16s ease, border-color 0.16s ease;
+  }
+  .st-away-panel.active {
+    border-color: rgba(99, 102, 241, 0.35);
+    background: rgba(99, 102, 241, 0.05);
+  }
+  .st-away-panel.paused {
+    border-style: dashed;
+    background: var(--ss-track);
+  }
+  .st-away-panel.paused .ss-switch:checked {
+    background: #64748b;
+    box-shadow: none;
+  }
+  .st-away-panel-hdr {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--secondary-text-color);
+  }
+  .st-away-panel-hdr-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
   }
 
   .ed-input.invalid {

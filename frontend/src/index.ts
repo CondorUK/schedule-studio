@@ -50,6 +50,7 @@ export class ScheduleStudioCard extends LitElement {
   @state() private _deletedOpen = false;
   @state() private _logOpen = false;
   @state() private _conflictsOpen = false;
+  @state() private _awayConfigOpen = false;
   @state() private _busy = false;
   @state() private _editorValidation = false;
   @state() private _toast: {
@@ -443,16 +444,32 @@ export class ScheduleStudioCard extends LitElement {
 
   private async _toggleAwayMode(enabled: boolean): Promise<void> {
     await this._withBusy(async () => {
-      const res = await this._send<{ settings: StudioSettings }>({
-        type: "schedule_studio/set_away_mode",
-        enabled,
-      });
+      const st = this._studio;
+      const draftAway = this._settingsDraft?.away_mode;
+      const savedAway = st?.settings.away_mode;
+      const hasDraftAwayEdits =
+        Boolean(st?.permissions.can_admin_actions) &&
+        Boolean(draftAway) &&
+        JSON.stringify(draftAway) !== JSON.stringify(savedAway ?? null);
+
+      const res = hasDraftAwayEdits
+        ? await this._send<{ settings: StudioSettings }>({
+            type: "schedule_studio/update_settings",
+            settings: { away_mode: { ...draftAway, enabled } },
+          })
+        : await this._send<{ settings: StudioSettings }>({
+            type: "schedule_studio/set_away_mode",
+            enabled,
+          });
       if (res) {
         if (this._settingsDraft && res.settings.away_mode) {
           this._settingsDraft = {
             ...this._settingsDraft,
             away_mode: structuredClone(res.settings.away_mode),
           };
+        }
+        if (!enabled) {
+          this._awayConfigOpen = false;
         }
         this._showToast("info", enabled ? "Away Mode turned on." : "Away Mode turned off.");
       }
@@ -1312,6 +1329,9 @@ export class ScheduleStudioCard extends LitElement {
                           };
                         },
                         onToggleAwayMode: (enabled) => void this._toggleAwayMode(enabled),
+                        onToggleAwayConfig: () => {
+                          this._awayConfigOpen = !this._awayConfigOpen;
+                        },
                         onPatchBucket: (key, val) => {
                           const cur = this._settingsDraft ?? structuredClone(st.settings);
                           this._settingsDraft = {
@@ -1382,7 +1402,7 @@ export class ScheduleStudioCard extends LitElement {
                         },
                         onError: (msg) => this._showToast("error", msg),
                       },
-                      { busy: this._busy },
+                      { busy: this._busy, awayConfigOpen: this._awayConfigOpen },
                     )
                   : renderSchedulesView(
                       st,
