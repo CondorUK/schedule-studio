@@ -5,8 +5,12 @@
 <h1 align="center">Schedule Studio</h1>
 
 <p align="center">
-  <strong>Zero-YAML Lighting &amp; Smart Plug Scheduler for Home Assistant</strong><br />
-  All-in-one HACS integration with a bundled Lovelace card (<code>custom:schedule-studio-card</code>) and optional native sidebar panel.
+  <strong>Simple, visual lighting &amp; smart plug scheduling for Home Assistant — no YAML required.</strong><br />
+  Everything lives in one tidy HACS integration with a built-in dashboard card and optional sidebar panel.
+</p>
+
+<p align="center">
+  Instead of juggling dozens of separate automations, helper switches, and fade scripts, Schedule Studio gives you one clean place to plan your home's lights — from gentle sunrise wake-ups and cosy evening fades to one-tap lie-ins and realistic Away Mode while you're on holiday.
 </p>
 
 ---
@@ -15,32 +19,32 @@
 
 | Schedules (Dark Theme) | 24-Hour Timeline (Dark Theme) |
 | :---: | :---: |
-| ![Schedules tab](docs/images/schedules-dark.png) | ![Timeline tab](docs/images/timeline-dark.png) |
+| ![Schedules view](docs/images/schedules-dark.png) | ![24-hour visual timeline](docs/images/timeline-dark.png) |
 
-| 3-Card Editor &amp; Device Picker (Light Theme) | Mobile (`390px`) |
+| Editor &amp; Dynamic Room Picker (Light Theme) | Streamlined Settings &amp; Away Mode (Light Theme) |
 | :---: | :---: |
-| ![Editor tab](docs/images/editor-light.png) | ![Mobile view](docs/images/mobile-dark.png) |
+| ![Schedule editor and device picker](docs/images/editor-light.png) | ![Settings and Away Mode](docs/images/settings-light.png) |
+
+<p align="center">
+  <strong>Mobile View &amp; Active Away Mode Banner (<code>390px</code> Dark Theme)</strong><br /><br />
+  <img src="docs/images/mobile-dark.png" alt="Mobile view with active Away Mode banner" width="320" />
+</p>
 
 ---
 
-## Highlights
+## What It Does
 
-- **Event-Driven Python Scheduler:** Minute-exact fixed-time schedules and daily-locked **Sunrise / Sunset** triggers (`±180 min` offset) with optional **Not Before** and **Not After** clamps.
-- **Paired On → Off Schedules:** Same-day and overnight-wrap schedules with independent Start and Auto-Off triggers (fixed or sun-based).
-- **Recurring &amp; One-Off Schedules:** Single-row weekday selection (`M T W T F S S`) plus date-pinned **One-Off** schedules that automatically retire to *Deleted Automations* once completed.
-- **1-Tap Skip Next Run (Snooze):** Exact-date skip with confirmation dialog that survives HA restarts, auto-clears after the skipped cycle, and handles mid-cycle paired Auto-Off legs cleanly.
-- **24-Hour Visual Timeline:** 7-day rolling timeline (`today..today+6`) with a dynamic 24-hour Sky Ribbon, per-day Sunrise/Sunset &amp; Now markers, overnight split tails, smooth-fade caps, conflict highlights, and tap-to-edit bars.
-- **Unified Fade Control &amp; Perceptual Smooth Fade Engine:**
-  - Single **Fade** control per schedule leg: **Instant** (configurable `0s / 1s / 2s` hardware transition in Settings) or perceptual **Smooth Fade** (`15s–60 min` via quick presets or slider).
-  - Gamma-curved Fade ON (`1.8`) and Fade OFF (`1.6`), plus smooth brightness/Kelvin glide for already-on lamps.
-  - Concurrent per-step dispatch with drift compensation, manual brightness (up or down) and colour/Kelvin override detection, and per-lamp fade hand-off so overlapping fades never fight.
-  - Full capability routing across `color_temp`, `rgbww`, `rgbw`, `rgb`, `hs`, `xy`, `white`, `brightness`, `onoff` lights, and `switch.*` smart plugs.
-  - Respects `LightEntityFeature.TRANSITION` and omits `transition` on the final fade-off `light.turn_off` step (LIFX UDP bounce guard).
-- **Lossless Fade-Out Brightness Rescue:** Snapshots each lamp's `t = 0` pre-fade brightness and exact active colour mode (`color_temp_kelvin`, `rgbww_color`, `rgbw_color`, `rgb_color`, `xy_color`, `hs_color`, or `white`) before fading down, restoring it on the next bare turn-on after a configurable off-dwell guard (default `5s`).
-- **Dynamic Kelvin Range &amp; Presets:** Auto-detects the workable Kelvin intersection across installed lights so every bulb renders natively out of the box, with an Admin override (`1000–10000 K`) for wider bulbs (e.g. LIFX `1500–9000 K`) and inline Editor clamping hints.
-- **Multi-Home Device Picker:** Automatically groups physical lights and outlet smart plugs by **Floor → Area → Unassigned** (filtering HA light groups, Hue rooms/zones, and `_segment_` sub-entities), keeps offline lights visible, and lets Admins hide unwanted devices.
-- **Live Conflict Detection &amp; Shadow Mode:** Detects minute-level and fade-window overlaps across schedules (including Sun → Mon week wrap and overnight Auto-Off), plus an Options Flow **Shadow / Dry-Run Mode** for safe testing.
-- **Household Permissions &amp; Portability:** Configurable non-admin roles (`Full Schedule Editing` or `Toggle & Skip Only`), Admin-gated Purge/Settings/Rescue/JSON Export &amp; Import, native HA entities, services, and diagnostics.
+- **Effortless Schedules (Recurring &amp; One-Off):** Turn lights and smart plugs on or off at fixed times or around **Sunrise / Sunset** (`±3 hours`, with optional *Not Before* and *Not After* limits). Pair an On and Auto-Off time in a single schedule — including overnight runs — or create a **One-Off** schedule that tidies itself away once finished.
+- **Skip Next or Move Once:** Having a Sunday lie-in or staying up late for a film? Tap the clock button on any schedule to **Skip Next** or **Move Once** to a new time. Your normal routine resumes automatically the very next day.
+- **Target Individual Lights, Rooms, or Entire Floors:** Pick specific bulbs, or target an entire **Room** or **Floor** so any new lights you add to Home Assistant join automatically — with simple one-tap exclusions for lamps you want to leave out.
+- **Smooth, Natural Fades:** Pick **Instant** (`0s`, `1s`, or `2s`) or a gradual **Smooth Fade** (from `15 seconds` up to `60 minutes`) tuned to look even to the human eye. If someone dims, brightens, or changes a light manually mid-fade, Schedule Studio politely steps aside instead of fighting them.
+- **No Dim-Bulb Surprises After Bedtime Fades:** Fading a smart bulb slowly down to off usually leaves it stuck at 1% the next time you flick it on. Schedule Studio's **Brightness Rescue** remembers each lamp's brightness and colour before fading it out and restores it cleanly the next time you switch it on.
+- **Away Mode:** Heading out of town? Flip **Away Mode** on in Settings (or via `switch.schedule_studio_away_mode` from any HA automation) to:
+  - **Randomise daily schedule times** (`±15`, `±30`, `±45`, or `±60 min`) — every schedule gets its own independent daily offset, with an easy list to keep specific schedules exact.
+  - **Simulate realistic room activity** — picks lights from your chosen pool for natural room visits (`15–30m`, `20–45m`, or `30–60m`) during an evening window (Sunset or fixed time → end time, including past midnight). Real schedules always take priority, and every light returns cleanly to its true state when the window ends or you turn Away Mode off.
+- **24-Hour Visual Timeline:** See your whole week at a glance with a live 24-hour sky ribbon, day-by-day sunrise/sunset markers, conflict highlights, and tap-to-edit schedule bars.
+- **Works Safely with Every Bulb &amp; Plug:** Supports tunable-white, RGB/RGBW/RGBWW, dimmable-only, basic on/off lights, and smart plugs — automatically detecting your bulbs' colour temperature range and never sending unsupported brightness or colour commands.
+- **Household-Friendly &amp; Safe to Test:** Give family members full editing or simple toggle/skip permissions, preview changes safely with **Shadow (Dry-Run) Mode**, and back up or migrate everything with one-click JSON export and import.
 
 ---
 
@@ -55,16 +59,17 @@
 
 ### Manual
 
-1. Copy `custom_components/schedule_studio` into your Home Assistant `config/custom_components/` directory.
+1. Copy `custom_components/schedule_studio` into your Home Assistant `config/custom_components/` folder.
 2. Restart Home Assistant and add **Schedule Studio** under **Settings → Devices &amp; Services**.
 
 ---
 
-## Dashboard Card &amp; Sidebar Panel
+## Adding to Your Dashboard or Sidebar
 
-The frontend module (`/schedule_studio_static/schedule-studio-card.js`) is registered automatically by the integration — **no manual Lovelace resource configuration is needed**.
+Everything is bundled and registered automatically — **no manual Lovelace resource setup is needed**.
 
-- **Lovelace Card:** Click **Add Card → Schedule Studio** and customize via the visual card editor, or in YAML:
+- **Sidebar Panel:** Open **Settings → Devices &amp; Services → Schedule Studio → Configure** and turn on **Show Schedule Studio in the sidebar**.
+- **Dashboard Card:** Click **Add Card → Schedule Studio** and adjust options visually, or paste YAML:
 
 ```yaml
 type: custom:schedule-studio-card
@@ -74,54 +79,58 @@ hide_settings: false
 compact: false
 ```
 
-- **Sidebar Panel:** Open **Settings → Devices &amp; Services → Schedule Studio → Configure** and enable **Show Schedule Studio in the sidebar** (`/schedule-studio`).
-
 ---
 
 ## Integration Options
 
 Configure via **Settings → Devices &amp; Services → Schedule Studio → Configure**:
 
-| Option | Default | Description |
+| Option | Default | What it does |
 | --- | --- | --- |
-| **Show Schedule Studio in the sidebar** | `false` | Adds a native `/schedule-studio` panel to the HA sidebar. |
-| **Expose per-schedule switch entities** | `true` | Creates a `switch.*` entity per active schedule (removed on soft-delete, restored with the same `unique_id`). |
-| **Non-admin household permissions** | `full_edit` | `full_edit` allows non-admins to create/edit/duplicate/skip/delete/restore; `toggle_skip_only` limits non-admins to view/toggle/skip. Permanent Purge, Settings, Rescue clearing, and JSON Export/Import are always Admin-only. |
-| **Shadow / Dry-Run Mode** | `false` | Evaluates and logs matching ticks without controlling physical devices (pins an amber banner in the UI). |
+| **Show Schedule Studio in the sidebar** | `false` | Adds a dedicated **Schedule Studio** page to your Home Assistant sidebar. |
+| **Expose per-schedule switch entities** | `true` | Creates a Home Assistant `switch` for each active schedule so you can toggle schedules from dashboards, automations, or voice assistants. |
+| **Non-admin household permissions** | `full_edit` | Choose whether non-admin household members can create/edit schedules (`full_edit`) or only view, toggle, skip, and move runs (`toggle_skip_only`). Global settings, permanent purge, rescue clearing, and backups are always Admin-only. |
+| **Shadow / Dry-Run Mode** | `false` | Runs your schedules in simulation only — logs what *would* happen without touching physical lights. Great for trying out a new setup safely. |
 
 ---
 
-## Entities, Services &amp; Events
+## Home Assistant Entities &amp; Services
 
-### Entities
-- `sensor.schedule_studio_active_schedules` — count of enabled schedules (`next_run`, `active_fades`, `run_log` attributes)
-- `sensor.schedule_studio_fade_rescue` — count of lamps awaiting brightness rescue (`lamps` attribute)
-- `binary_sensor.schedule_studio_conflicts` — `on` when any enabled schedules overlap (`conflicts` attribute)
-- `switch.<schedule_name>` *(optional)* — enable/disable individual schedules from automations or voice assistants
+Schedule Studio creates native Home Assistant entities and services so it fits naturally alongside your other automations:
 
-### Services
-- `schedule_studio.run_schedule` — run a schedule leg (`start` or `off`), optionally with `force_preview: true` to bypass Shadow Mode
-- `schedule_studio.smooth_fade` — trigger a standalone perceptual smooth fade (`on` or `off`) on any lights/switches
-- `schedule_studio.skip_next` — skip the next run (or mid-cycle Auto-Off) of a recurring schedule
-- `schedule_studio.cancel_fade` — cancel one or all running smooth fades
-
-### Bus Events
-- `schedule_studio_triggered`
-- `schedule_studio_fade_completed`
-
----
-
-## Hardware Compatibility Notes
-
-- **LIFX / WiZ:** Smooth Fade OFF omits `transition` on the final turn-off call and enforces a `5s` off-dwell guard (`Rescue Off-Dwell (s)` in Settings) so post-off hardware poll bounces do not falsely trigger Brightness Rescue.
-- **Philips Hue / IKEA TRÅDFRI / Zigbee / Matter:** Native `min_color_temp_kelvin` / `max_color_temp_kelvin` bounds are inspected automatically. Hue Rooms/Zones (`is_hue_group: true`) and HA Light Groups are filtered out of the Device Picker so physical bulbs aren't double-commanded.
-- **RGBWW / RGBW / Color-Only Strips (WLED, ESPHome, Shelly RGBW2, Hue Iris/Bloom):** Receive `color_temp_kelvin` translated natively by Home Assistant Core, and preserve exact `color_mode` (`rgbww_color`, `rgbw_color`, `rgb_color`, `xy_color`, `hs_color`, `white`) across Fade-Out Rescue.
-- **Cloud Rate-Limited Bulbs (e.g. Govee Cloud / Tuya Cloud):** If using Smooth Fade on cloud-polled bulbs with strict per-minute quotas, increase **Fade Step Interval (s)** in Settings (e.g. `15–30s`) or use **Instant**.
-- **High-Floor TRIAC Dimmers:** If a dimmer's physical minimum dim level is above `15%`, increase **Override Tolerance (%)** in Settings so step 2 of a Fade ON does not treat the hardware floor as a manual override.
+- **Entities:**
+  - `switch.schedule_studio_away_mode` — turn Away Mode on or off from geofencing, alarms, or dashboards (always available)
+  - `switch.<schedule_name>` *(optional)* — enable or disable individual schedules
+  - `sensor.schedule_studio_active_schedules` — number of active schedules (plus next run &amp; active fade attributes)
+  - `sensor.schedule_studio_fade_rescue` — number of lamps waiting for Brightness Rescue
+  - `binary_sensor.schedule_studio_conflicts` — turns `on` if any enabled schedules overlap on the same light
+- **Services:**
+  - `schedule_studio.run_schedule` — run a schedule's start or off action on demand
+  - `schedule_studio.smooth_fade` — run a standalone perceptual smooth fade (`on` or `off`) on any lights or switches
+  - `schedule_studio.skip_next` — skip the next run of a recurring schedule
+  - `schedule_studio.override_next` — move the next run of a recurring schedule to a one-time start/off time
+  - `schedule_studio.cancel_fade` — stop one or all running smooth fades
+- **Bus Events:** `schedule_studio_triggered` and `schedule_studio_fade_completed`
 
 ---
 
-## Development
+<details>
+<summary><strong>Bulb Compatibility &amp; Technical Notes</strong> (LIFX, Hue, WLED, Cloud Bulbs, TRIAC Dimmers)</summary>
+
+<br />
+
+- **LIFX / WiZ:** Smooth Fade OFF omits `transition` on the final turn-off call and enforces a `5s` off-dwell guard (*Rescue Off-Dwell* in **Settings → Advanced &amp; Diagnostics**) so post-off hardware state bounces don't falsely trigger Brightness Rescue.
+- **Philips Hue / IKEA TRÅDFRI / Zigbee / Matter:** Native bulb Kelvin limits are read automatically. Hue Rooms/Zones and Home Assistant Light Groups are filtered out of the Device Picker so physical bulbs aren't commanded twice.
+- **RGB / RGBW / RGBWW Strips (WLED, ESPHome, Shelly RGBW2, Hue Iris/Bloom):** Preserve exact colour modes (`rgbww_color`, `rgbw_color`, `rgb_color`, `xy_color`, `hs_color`, or `white`) across Fade-Out Brightness Rescue.
+- **Cloud Rate-Limited Bulbs (e.g. Govee Cloud / Tuya Cloud):** If using Smooth Fade on cloud-polled bulbs with strict rate limits, increase **Fade Step Interval (s)** under **Settings → Advanced &amp; Diagnostics** (e.g. `15–30s`) or use **Instant**.
+- **High-Floor TRIAC Dimmers:** If a dimmer's physical minimum brightness is above `15%`, increase **Override Tolerance (%)** under **Settings → Advanced &amp; Diagnostics** so the start of a Fade ON isn't mistaken for a manual adjustment.
+
+</details>
+
+<details>
+<summary><strong>Development &amp; Testing</strong></summary>
+
+<br />
 
 ```bash
 # Python tests & linting (Python 3.14+)
@@ -142,6 +151,10 @@ npm run build
 # Local Home Assistant dev container (http://localhost:8124)
 docker compose -f scripts/docker-compose.dev.yml up -d
 ```
+
+</details>
+
+---
 
 ## License
 
