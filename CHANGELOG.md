@@ -2,7 +2,9 @@
 
 All notable changes to **Schedule Studio** will be documented in this file.
 
-## [Unreleased]
+## [0.1.0] - 2026-12-19
+
+Initial public release of **Schedule Studio** — all-in-one Home Assistant HACS integration and dashboard card for lighting & smart plug scheduling.
 
 ### Added
 - **Core Python Scheduler Engine:** Event-driven fixed-time and daily-locked Sunrise/Sunset triggers (`±180 min` offset, *Not Before* / *Not After* clamps), paired same-day & overnight Auto-Off schedules, recurring & auto-retiring One-Off schedules, persistent 1-tap **Skip Next**, one-time **Move Once** overrides (`override_next` / `clear_override`), dynamic **Floor & Area** targeting with per-entity exclusions, and weekly-ring conflict detection.
