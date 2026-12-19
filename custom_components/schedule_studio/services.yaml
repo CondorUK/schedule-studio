@@ -71,8 +71,8 @@ smooth_fade:
       description: Optional target color temperature in Kelvin (automatically clamped per bulb).
       selector:
         number:
-          min: 1500
-          max: 9000
+          min: 1000
+          max: 10000
           unit_of_measurement: K
     include_already_on:
       name: Include already-on lights

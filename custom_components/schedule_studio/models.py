@@ -101,7 +101,7 @@ def parse_iso_date(value: Any) -> date | None:
 def _clamp_int(value: Any, low: int, high: int, default: int) -> int:
     try:
         num = int(round(float(value)))
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         return default
     return max(low, min(high, num))
 
@@ -109,7 +109,7 @@ def _clamp_int(value: Any, low: int, high: int, default: int) -> int:
 def _clamp_duration(value: Any, low: float, high: float, default: float) -> int | float:
     try:
         num = float(value)
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         num = float(default)
     clamped = round(max(low, min(high, num)), 2)
     return int(clamped) if clamped.is_integer() else clamped

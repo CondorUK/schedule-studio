@@ -742,3 +742,60 @@ async def test_away_mode_switch_entity_and_non_admin_ws_permissions(
     denied = await ws.receive_json()
     assert denied["success"] is False
     assert denied["error"]["code"] == "unauthorized"
+
+
+async def test_skip_next_and_move_once_honor_away_mode_jitter(hass: HomeAssistant) -> None:
+    """Regression (#2): Skip Next and Move Once stay valid until jittered fire time passes."""
+    await hass.config.async_set_time_zone("UTC")
+    calls = _register_stateful_devices(hass)
+    _set_tunable_light(hass, "light.lounge", STATE_OFF)
+
+    store = ScheduleStore(hass)
+    await store.async_load()
+    # Seed 'demo-away-2026' shifts id 'lounge' on 2026-12-07 by +24m (18:00 -> 18:24)
+    await store.async_update_settings(
+        {
+            "away_mode": {
+                "enabled": True,
+                "randomize_enabled": True,
+                "randomize_window_min": 30,
+                "seed": "demo-away-2026",
+            }
+        }
+    )
+    await store.async_upsert_schedule(
+        {
+            "id": "lounge",
+            "name": "Evening Lounge",
+            "days": ["mon", "tue"],
+            "trigger_type": "time",
+            "time": "18:00",
+            "action": "on",
+            "fade_type": "fast",
+            "entities": ["light.lounge"],
+        }
+    )
+    scheduler = ScheduleStudioScheduler(
+        hass, store, FadeEngine(hass, FadeRescueManager(hass, store))
+    )
+
+    # 1. Click Skip Next at 18:10 (after base 18:00, BEFORE jittered 18:24) -> MUST skip today!
+    skipped = await scheduler.async_skip_next("lounge", now=_utc(2026, 12, 7, 18, 10))
+    assert skipped["skip_date"] == "2026-12-07"
+    assert skipped["skip_mode"] == "cycle"
+
+    # Tick through 18:11..18:30 -> skip MUST NOT clear early, light MUST NOT turn on!
+    for m in range(11, 31):
+        await scheduler.async_handle_tick(_utc(2026, 12, 7, 18, m))
+    assert calls == []
+    assert store.get_schedule("lounge")["skip_date"] == ""  # auto-cleared at 18:24
+
+    # 2. Move Once earlier to 17:30 -> MUST NOT clear at 18:01 and MUST NOT double-fire at 18:24!
+    await scheduler.async_override_next("lounge", start_time="17:30", now=_utc(2026, 12, 7, 17, 0))
+    for minute in range(17 * 60 + 25, 18 * 60 + 35):
+        await scheduler.async_handle_tick(_utc(2026, 12, 7, minute // 60, minute % 60))
+
+    assert len(calls) == 1
+    assert store.run_log[0]["overridden"] is True
+    assert store.run_log[0]["timestamp"].startswith("2026-12-07T17:30")
+    assert store.get_schedule("lounge")["next_override"] is None

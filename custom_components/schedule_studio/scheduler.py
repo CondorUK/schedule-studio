@@ -27,7 +27,12 @@ from .skip_utils import (
     should_clear_skip,
 )
 from .store import ScheduleStore
-from .sun_utils import SunCache, resolve_schedule_off, resolve_schedule_start
+from .sun_utils import (
+    SunCache,
+    combine_local_minutes,
+    resolve_schedule_off,
+    resolve_schedule_start,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -35,17 +40,6 @@ _LOGGER = logging.getLogger(__name__)
 def _format_label_dt(dt_local: datetime) -> str:
     """Format local datetime as '<d Mon HH:MM>' (e.g. '4 Dec 22:30')."""
     return f"{dt_local.day} {dt_local.strftime('%b %H:%M')}"
-
-
-def _combine_local(target_date: date, minutes: int) -> datetime:
-    return datetime(
-        target_date.year,
-        target_date.month,
-        target_date.day,
-        minutes // 60,
-        minutes % 60,
-        tzinfo=dt_util.get_default_time_zone(),
-    )
 
 
 class ScheduleStudioScheduler:
@@ -173,10 +167,14 @@ class ScheduleStudioScheduler:
         now_local = dt_util.as_local(now or dt_util.now())
         cleared_ids: list[str] = []
         for sched in list(self._store.schedules):
-            if should_clear_skip(self._hass, sched, now_local, self._sun_cache):
+            if should_clear_skip(
+                self._hass, sched, now_local, self._sun_cache, settings=self._store.settings
+            ):
                 await self._store.async_clear_skip(sched["id"])
                 cleared_ids.append(sched["id"])
-            if should_clear_override(self._hass, sched, now_local, self._sun_cache):
+            if should_clear_override(
+                self._hass, sched, now_local, self._sun_cache, settings=self._store.settings
+            ):
                 await self._store.async_clear_override(sched["id"])
                 if sched["id"] not in cleared_ids:
                     cleared_ids.append(sched["id"])
@@ -185,6 +183,10 @@ class ScheduleStudioScheduler:
     async def async_handle_tick(self, now: datetime) -> None:
         """Evaluate all enabled schedules at a minute boundary."""
         now_local = dt_util.as_local(now)
+        # Skip repeated 01:00-01:59 hour on DST fall-back night (fold == 1) so schedules don't double-fire
+        if now_local.fold == 1:
+            await self._away_sim.async_tick(now_local)
+            return
         today = now_local.date()
         yesterday = today - timedelta(days=1)
         now_min = now_local.hour * 60 + now_local.minute
@@ -417,7 +419,9 @@ class ScheduleStudioScheduler:
         sched = self._store.get_schedule(schedule_id)
         if sched is None:
             raise KeyError(f"Schedule not found: {schedule_id}")
-        target = compute_skip_target(self._hass, sched, now or dt_util.now(), self._sun_cache)
+        target = compute_skip_target(
+            self._hass, sched, now or dt_util.now(), self._sun_cache, settings=self._store.settings
+        )
         if target is None:
             raise ValueError(f"Schedule '{schedule_id}' is not eligible for Skip Next Run")
         return await self._store.async_set_skip(schedule_id, target[0], target[1])
@@ -441,6 +445,7 @@ class ScheduleStudioScheduler:
             start_time=start_time,
             off_time=off_time,
             sun_cache=self._sun_cache,
+            settings=self._store.settings,
         )
         return await self._store.async_set_override(schedule_id, override)
 
@@ -491,7 +496,7 @@ class ScheduleStudioScheduler:
                 and not is_start_suppressed_by_override(schedule, cand_date)
             )
         ):
-            start_dt = _combine_local(cand_date, start_res.minutes)
+            start_dt = combine_local_minutes(cand_date, start_res.minutes)
             if start_dt > now_local:
                 candidates.append((start_dt, "start"))
 
@@ -513,7 +518,7 @@ class ScheduleStudioScheduler:
                     )
                 )
             ):
-                off_dt = _combine_local(off_date, off_actual.minutes)
+                off_dt = combine_local_minutes(off_date, off_actual.minutes)
                 if off_dt > now_local:
                     candidates.append((off_dt, "off"))
 
@@ -549,13 +554,13 @@ class ScheduleStudioScheduler:
                 s_date = parse_iso_date(ov.get("start_date"))
                 s_min = parse_hhmm(ov.get("start_time"))
                 if s_date is not None and s_min is not None:
-                    s_dt = _combine_local(s_date, s_min)
+                    s_dt = combine_local_minutes(s_date, s_min)
                     if s_dt > now_local:
                         candidates.append((s_dt, "start"))
             o_date = parse_iso_date(ov.get("off_date"))
             o_min = parse_hhmm(ov.get("off_time"))
             if o_date is not None and o_min is not None:
-                o_dt = _combine_local(o_date, o_min)
+                o_dt = combine_local_minutes(o_date, o_min)
                 if o_dt > now_local:
                     candidates.append((o_dt, "off"))
 

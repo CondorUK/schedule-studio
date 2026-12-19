@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import logging
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -39,7 +39,9 @@ from .const import (
     FRONTEND_BUNDLE_FILENAME,
     FRONTEND_URL_BASE,
     MAX_FADE_DURATION,
+    MAX_KELVIN_BOUND,
     MIN_FADE_DURATION,
+    MIN_KELVIN_BOUND,
     NAME,
     PANEL_ICON,
     PANEL_TITLE,
@@ -98,7 +100,9 @@ SCHEMA_SMOOTH_FADE = vol.Schema(
         vol.Optional("brightness", default=100): vol.All(
             vol.Coerce(int), vol.Range(min=1, max=100)
         ),
-        vol.Optional("color_temp_kelvin"): vol.All(vol.Coerce(int), vol.Range(min=1500, max=9000)),
+        vol.Optional("color_temp_kelvin"): vol.All(
+            vol.Coerce(int), vol.Range(min=MIN_KELVIN_BOUND, max=MAX_KELVIN_BOUND)
+        ),
         vol.Optional("include_already_on", default=True): cv.boolean,
     }
 )
@@ -128,6 +132,7 @@ class ScheduleStudioRuntime:
     rescue: FadeRescueManager
     fade_engine: FadeEngine
     scheduler: ScheduleStudioScheduler
+    _broadcast_cache: dict[str, Any] | None = field(default=None, init=False, repr=False)
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -177,6 +182,33 @@ class ScheduleStudioRuntime:
         self.rescue.async_stop()
         await self.fade_engine.async_stop()
 
+    def get_discovery(self) -> dict[str, Any]:
+        """Return device discovery, reusing a per-broadcast snapshot when available."""
+        if self._broadcast_cache is not None and "discovery" in self._broadcast_cache:
+            return self._broadcast_cache["discovery"]
+        discovery = async_discover_devices(self.hass, self.store.settings)
+        if self._broadcast_cache is not None:
+            self._broadcast_cache["discovery"] = discovery
+        return discovery
+
+    def get_conflicts(self, *, ref_date: Any = None) -> list[dict[str, Any]]:
+        """Return schedule conflicts, reusing a per-broadcast snapshot when available."""
+        target_date = ref_date or dt_util.now().date()
+        cache_key = f"conflicts:{target_date.isoformat()}"
+        if self._broadcast_cache is not None and cache_key in self._broadcast_cache:
+            return self._broadcast_cache[cache_key]
+        conflicts = detect_conflicts(
+            self.hass,
+            self.store.schedules,
+            ref_date=target_date,
+            sun_cache=self.scheduler.sun_cache,
+            settings=self.store.settings,
+            discovered_devices=self.get_discovery()["devices"],
+        )
+        if self._broadcast_cache is not None:
+            self._broadcast_cache[cache_key] = conflicts
+        return conflicts
+
     def build_schedule_meta(
         self,
         schedule: Mapping[str, Any],
@@ -191,11 +223,16 @@ class ScheduleStudioRuntime:
             self.hass, schedule, today, self.store.settings, self.scheduler.sun_cache
         )
         nxt = self.scheduler.get_schedule_next_run(schedule, now=now_local)
+        devices = (
+            discovered_devices
+            if discovered_devices is not None
+            else self.get_discovery()["devices"]
+        )
         resolved_entities = resolve_schedule_entities(
             self.hass,
             schedule,
             self.store.settings,
-            discovered_devices=discovered_devices,
+            discovered_devices=devices,
         )
         return {
             "resolved_start_time": start_res.hhmm,
@@ -212,10 +249,9 @@ class ScheduleStudioRuntime:
             "resolved_entities": resolved_entities,
         }
 
-    def build_state_payload(
-        self, *, is_admin: bool, include_devices: bool = True
-    ) -> dict[str, Any]:
-        """Build the full JSON snapshot consumed by the WebSocket API and diagnostics."""
+    def _build_base_state_payload(self) -> dict[str, Any]:
+        if self._broadcast_cache is not None and "base_payload" in self._broadcast_cache:
+            return self._broadcast_cache["base_payload"]
         now_local = dt_util.now()
         today = now_local.date()
         sun_times = self.scheduler.sun_cache.get_sun_times(self.hass, today)
@@ -227,16 +263,9 @@ class ScheduleStudioRuntime:
                 "sunrise": format_hhmm(day_sun.sunrise_min),
                 "sunset": format_hhmm(day_sun.sunset_min),
             }
-        discovery = async_discover_devices(self.hass, self.store.settings)
+        discovery = self.get_discovery()
         discovered_devices = discovery["devices"]
-        conflicts = detect_conflicts(
-            self.hass,
-            self.store.schedules,
-            ref_date=today,
-            sun_cache=self.scheduler.sun_cache,
-            settings=self.store.settings,
-            discovered_devices=discovered_devices,
-        )
+        conflicts = self.get_conflicts(ref_date=today)
         enriched_schedules = [
             {
                 **sched,
@@ -246,8 +275,7 @@ class ScheduleStudioRuntime:
             }
             for sched in self.store.schedules
         ]
-        can_edit = is_admin or self.non_admin_role == ROLE_FULL_EDIT
-        payload: dict[str, Any] = {
+        base: dict[str, Any] = {
             "schedules": enriched_schedules,
             "deleted_schedules": list(self.store.deleted_schedules),
             "settings": dict(self.store.settings),
@@ -270,14 +298,28 @@ class ScheduleStudioRuntime:
                 CONF_EXPOSE_SCHEDULE_SWITCHES: self.expose_schedule_switches,
                 CONF_SHOW_SIDEBAR_PANEL: self.show_sidebar_panel,
             },
+            "devices": discovery,
+        }
+        if self._broadcast_cache is not None:
+            self._broadcast_cache["base_payload"] = base
+        return base
+
+    def build_state_payload(
+        self, *, is_admin: bool, include_devices: bool = True
+    ) -> dict[str, Any]:
+        """Build the full JSON snapshot consumed by the WebSocket API and diagnostics."""
+        base = self._build_base_state_payload()
+        can_edit = is_admin or self.non_admin_role == ROLE_FULL_EDIT
+        payload: dict[str, Any] = {
+            **base,
             "permissions": {
                 "is_admin": is_admin,
                 "can_edit": can_edit,
                 "can_admin_actions": is_admin,
             },
         }
-        if include_devices:
-            payload["devices"] = discovery
+        if not include_devices:
+            payload.pop("devices", None)
         return payload
 
 
@@ -304,10 +346,19 @@ def add_domain_update_listener(hass: HomeAssistant, listener: Callable[[], None]
 
 
 def notify_domain_update(hass: HomeAssistant) -> None:
-    """Notify all domain-level listeners."""
+    """Notify all domain-level listeners, sharing one discovery/conflict cache per broadcast."""
     listeners: list[Callable[[], None]] = hass.data.get(DOMAIN, {}).get(_DATA_LISTENERS, [])
-    for listener in list(listeners):
-        listener()
+    rt = get_runtime(hass)
+    if rt is not None and rt._broadcast_cache is None:
+        rt._broadcast_cache = {}
+        try:
+            for listener in list(listeners):
+                listener()
+        finally:
+            rt._broadcast_cache = None
+    else:
+        for listener in list(listeners):
+            listener()
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:

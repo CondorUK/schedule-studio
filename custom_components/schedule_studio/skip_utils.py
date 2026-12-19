@@ -17,7 +17,23 @@ from .const import (
     WEEKDAYS,
 )
 from .models import format_hhmm, parse_hhmm, parse_iso_date
-from .sun_utils import SunCache, resolve_schedule_off, resolve_schedule_start
+from .sun_utils import ResolvedTime, SunCache
+
+
+def _resolve_times(
+    hass: HomeAssistant,
+    schedule: Mapping[str, Any],
+    target_date: date,
+    settings: Mapping[str, Any] | None,
+    cache: SunCache,
+) -> tuple[ResolvedTime, ResolvedTime | None]:
+    from .away_mode import resolve_effective_schedule_times
+
+    start_res, off_res, _, _ = resolve_effective_schedule_times(
+        hass, schedule, target_date, settings, cache
+    )
+    return (start_res, off_res)
+
 
 _TIMING_FIELDS: tuple[str, ...] = (
     "action",
@@ -84,6 +100,7 @@ def compute_skip_target(
     schedule: Mapping[str, Any],
     now: datetime,
     sun_cache: SunCache | None = None,
+    settings: Mapping[str, Any] | None = None,
 ) -> tuple[str, str] | None:
     """Compute (skip_date_iso, skip_mode) for Skip Next Run, or None if ineligible."""
     if not schedule.get("enabled") or schedule.get("is_one_off"):
@@ -100,8 +117,7 @@ def compute_skip_target(
     today_day = WEEKDAYS[today.weekday()]
     yesterday_day = WEEKDAYS[yesterday.weekday()]
 
-    start_today = resolve_schedule_start(hass, schedule, today, cache)
-    off_today = resolve_schedule_off(hass, schedule, today, cache)
+    start_today, off_today = _resolve_times(hass, schedule, today, settings, cache)
 
     # Check mid-cycle for paired On -> Off schedules
     if off_today is not None:
@@ -115,7 +131,7 @@ def compute_skip_target(
                 return ((today + timedelta(days=1)).isoformat(), SKIP_MODE_OFF_ONLY)
             # Overnight paired cycle, part 2: started yesterday, Auto-Off is later today
             if yesterday_day in days and now_min < off_today.minutes:
-                start_yesterday = resolve_schedule_start(hass, schedule, yesterday, cache)
+                start_yesterday, _ = _resolve_times(hass, schedule, yesterday, settings, cache)
                 if off_today.minutes < start_yesterday.minutes:
                     return (today.isoformat(), SKIP_MODE_OFF_ONLY)
 
@@ -124,7 +140,7 @@ def compute_skip_target(
         cand_date = today + timedelta(days=offset_days)
         if WEEKDAYS[cand_date.weekday()] not in days:
             continue
-        cand_start = resolve_schedule_start(hass, schedule, cand_date, cache)
+        cand_start, _ = _resolve_times(hass, schedule, cand_date, settings, cache)
         if offset_days == 0 and cand_start.minutes <= now_min:
             continue
         return (cand_date.isoformat(), SKIP_MODE_CYCLE)
@@ -161,6 +177,7 @@ def should_clear_skip(
     schedule: Mapping[str, Any],
     now: datetime,
     sun_cache: SunCache | None = None,
+    settings: Mapping[str, Any] | None = None,
 ) -> bool:
     """Return True if an active skip has finished (or is invalid) as of now."""
     skip_date_str = str(schedule.get("skip_date") or "")
@@ -180,27 +197,10 @@ def should_clear_skip(
     today = local_now.date()
     now_min = local_now.hour * 60 + local_now.minute
 
-    if skip_mode == SKIP_MODE_OFF_ONLY:
-        off_res = resolve_schedule_off(hass, schedule, skip_date, cache)
-        if off_res is None:
-            return True
-        end_date = skip_date
-        end_min = off_res.minutes
-    else:
-        start_res = resolve_schedule_start(hass, schedule, skip_date, cache)
-        off_res = resolve_schedule_off(hass, schedule, skip_date, cache)
-        if off_res is not None:
-            if off_res.minutes < start_res.minutes:
-                end_date = skip_date + timedelta(days=1)
-                off_next = resolve_schedule_off(hass, schedule, end_date, cache)
-                end_min = off_next.minutes if off_next is not None else off_res.minutes
-            else:
-                end_date = skip_date
-                end_min = off_res.minutes
-        else:
-            end_date = skip_date
-            end_min = start_res.minutes
-
+    end_pair = _compute_cycle_end(hass, schedule, skip_date, skip_mode, cache, settings)
+    if end_pair is None:
+        return True
+    end_date, end_min = end_pair
     return today > end_date or (today == end_date and now_min > end_min)
 
 
@@ -210,20 +210,20 @@ def _compute_cycle_end(
     for_date: date,
     mode: str,
     cache: SunCache,
+    settings: Mapping[str, Any] | None = None,
 ) -> tuple[date, int] | None:
     """Return (end_date, end_min) for a suppressed cycle or off_only occurrence."""
     if mode == SKIP_MODE_OFF_ONLY:
-        off_res = resolve_schedule_off(hass, schedule, for_date, cache)
+        _, off_res = _resolve_times(hass, schedule, for_date, settings, cache)
         if off_res is None:
             return None
         return (for_date, off_res.minutes)
 
-    start_res = resolve_schedule_start(hass, schedule, for_date, cache)
-    off_res = resolve_schedule_off(hass, schedule, for_date, cache)
+    start_res, off_res = _resolve_times(hass, schedule, for_date, settings, cache)
     if off_res is not None:
         if off_res.minutes < start_res.minutes:
             end_date = for_date + timedelta(days=1)
-            off_next = resolve_schedule_off(hass, schedule, end_date, cache)
+            _, off_next = _resolve_times(hass, schedule, end_date, settings, cache)
             return (end_date, off_next.minutes if off_next is not None else off_res.minutes)
         return (for_date, off_res.minutes)
     return (for_date, start_res.minutes)
@@ -237,10 +237,11 @@ def build_override_target(
     start_time: str | None = None,
     off_time: str | None = None,
     sun_cache: SunCache | None = None,
+    settings: Mapping[str, Any] | None = None,
 ) -> dict[str, str]:
     """Compute and validate a one-time next-run time override dict for an enabled recurring schedule."""
     cache = sun_cache or SunCache()
-    target = compute_skip_target(hass, schedule, now, cache)
+    target = compute_skip_target(hass, schedule, now, cache, settings=settings)
     if target is None:
         raise ValueError("Schedule is not eligible for a one-time time override")
 
@@ -257,7 +258,7 @@ def build_override_target(
         off_min = parse_hhmm(off_time)
         if off_min is None:
             raise ValueError("A valid Auto-Off time (HH:MM) is required")
-        start_today = resolve_schedule_start(hass, schedule, today, cache)
+        start_today, _ = _resolve_times(hass, schedule, today, settings, cache)
         if for_date == today:
             if off_min > now_min:
                 off_date = today
@@ -285,7 +286,7 @@ def build_override_target(
     start_min = parse_hhmm(start_time)
     if start_min is None:
         raise ValueError("A valid Start time (HH:MM) is required")
-    orig_start = resolve_schedule_start(hass, schedule, for_date, cache)
+    orig_start, orig_off = _resolve_times(hass, schedule, for_date, settings, cache)
     if for_date == today:
         if start_min > now_min:
             start_date = today
@@ -307,7 +308,6 @@ def build_override_target(
             if off_min is None:
                 raise ValueError("Invalid Auto-Off time (HH:MM)")
         else:
-            orig_off = resolve_schedule_off(hass, schedule, for_date, cache)
             duration = ((orig_off.minutes - orig_start.minutes) % 1440) if orig_off else 60
             off_min = (start_min + duration) % 1440
         if off_min == start_min:
@@ -360,6 +360,7 @@ def should_clear_override(
     schedule: Mapping[str, Any],
     now: datetime,
     sun_cache: SunCache | None = None,
+    settings: Mapping[str, Any] | None = None,
 ) -> bool:
     """Return True if next_override is invalid or BOTH suppressed & moved occurrences have finished."""
     ov = schedule.get("next_override")
@@ -374,7 +375,7 @@ def should_clear_override(
         return True
 
     cache = sun_cache or SunCache()
-    suppressed_end = _compute_cycle_end(hass, schedule, for_date, mode, cache)
+    suppressed_end = _compute_cycle_end(hass, schedule, for_date, mode, cache, settings)
     if suppressed_end is None:
         return True
 

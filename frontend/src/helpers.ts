@@ -270,9 +270,12 @@ function resolveLegMinutesForDay(
   latestStr: string,
   fallbackResolved: string | null | undefined,
   daySun: SunDayTimes | undefined,
+  allowJitteredFallback = true,
 ): number | null {
   if (triggerType === "time") {
-    return parseHhmm(fallbackResolved ?? timeStr);
+    return parseHhmm(
+      allowJitteredFallback ? (fallbackResolved ?? timeStr) : (timeStr || fallbackResolved),
+    );
   }
   if (!daySun) {
     return parseHhmm(fallbackResolved ?? timeStr);
@@ -317,6 +320,8 @@ export function buildTimelineBars(
 
   for (const sched of schedules) {
     if (!sched.enabled) continue;
+    const useStartResolved = targetIso === todayIso || !sched.away_jitter_start_min;
+    const useOffResolved = targetIso === todayIso || !sched.away_jitter_off_min;
     const startMin = resolveLegMinutesForDay(
       sched.trigger_type,
       sched.time,
@@ -327,6 +332,7 @@ export function buildTimelineBars(
       sched.latest_time,
       sched.resolved_start_time,
       targetSun,
+      useStartResolved,
     );
     if (startMin === null) continue;
     const offMin =
@@ -341,6 +347,7 @@ export function buildTimelineBars(
             sched.off_latest_time,
             sched.resolved_off_time,
             targetSun,
+            useOffResolved,
           )
         : null;
     const isOvernight = offMin !== null && offMin < startMin;
@@ -356,6 +363,7 @@ export function buildTimelineBars(
             sched.latest_time,
             sched.resolved_start_time,
             prevSun,
+            !sched.away_jitter_start_min,
           )
         : null;
     const prevWasOvernight = offMin !== null && prevStartMin !== null && offMin < prevStartMin;

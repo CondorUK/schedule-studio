@@ -188,12 +188,17 @@ export class ScheduleStudioCard extends LitElement {
     try {
       const unsub = await conn.subscribeMessage<StudioState>(
         (payload) => {
-          const isFirst = this._studio === null;
+          const prevStudio = this._studio;
+          const isFirst = prevStudio === null;
+          const settingsWereClean =
+            !this._settingsDraft ||
+            !prevStudio ||
+            !isSettingsDirty(this._settingsDraft, prevStudio.settings);
           this._studio = payload;
           if (isFirst) {
             this._selectedDay = weekdayFromIso(payload.sun_times.date);
           }
-          if (!this._settingsDraft) {
+          if (settingsWereClean) {
             this._settingsDraft = structuredClone(payload.settings);
           }
         },

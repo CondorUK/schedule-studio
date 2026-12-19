@@ -346,3 +346,31 @@ def test_dynamic_floor_and_area_targeting_resolution_exclusions_and_conflicts(
     # Downstairs conflicts with Lounge Only (lounge_lamp & lounge_new), NOT Kitchen Only (excluded!)
     assert len(conflicts) == 1
     assert set(conflicts[0]["shared_entities"]) == {"light.lounge_lamp", "light.lounge_new"}
+
+
+async def test_discovery_excludes_own_schedule_studio_switches(hass: HomeAssistant) -> None:
+    """Regression (#3): Schedule Studio switches never appear even when include_all_switches=True."""
+    from homeassistant.helpers import entity_registry as er
+
+    from custom_components.schedule_studio.const import DOMAIN
+    from custom_components.schedule_studio.discovery import async_discover_devices
+
+    ent_reg = er.async_get(hass)
+    own_away = ent_reg.async_get_or_create(
+        "switch", DOMAIN, f"{DOMAIN}_away_mode", suggested_object_id="schedule_studio_away_mode"
+    )
+    own_sched = ent_reg.async_get_or_create(
+        "switch", DOMAIN, f"{DOMAIN}_schedule_s1", suggested_object_id="schedule_studio_evening"
+    )
+    real_sw = ent_reg.async_get_or_create(
+        "switch", "tuya", "fan_switch", suggested_object_id="hall_fan"
+    )
+    hass.states.async_set(own_away.entity_id, "off", {"friendly_name": "Away Mode"})
+    hass.states.async_set(own_sched.entity_id, "on", {"friendly_name": "Evening"})
+    hass.states.async_set(real_sw.entity_id, "off", {"friendly_name": "Hall Fan"})
+
+    res = async_discover_devices(hass, {"include_all_switches": True})
+    found_ids = {d["entity_id"] for d in res["devices"]}
+    assert real_sw.entity_id in found_ids
+    assert own_away.entity_id not in found_ids
+    assert own_sched.entity_id not in found_ids

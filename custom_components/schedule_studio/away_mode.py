@@ -27,7 +27,13 @@ from .discovery import clamp_kelvin, get_entity_capabilities
 from .models import format_hhmm, parse_hhmm
 from .rescue import extract_color_snapshot
 from .store import ScheduleStore
-from .sun_utils import ResolvedTime, SunCache, resolve_schedule_off, resolve_schedule_start
+from .sun_utils import (
+    ResolvedTime,
+    SunCache,
+    combine_local_minutes,
+    resolve_schedule_off,
+    resolve_schedule_start,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -116,18 +122,6 @@ def resolve_effective_schedule_times(
     return (start_res, off_res, actual_s_jit, actual_o_jit)
 
 
-def _combine_local(target_date: date, minutes: int) -> datetime:
-    clamped = max(0, min(1439, int(minutes)))
-    return datetime(
-        target_date.year,
-        target_date.month,
-        target_date.day,
-        clamped // 60,
-        clamped % 60,
-        tzinfo=dt_util.get_default_time_zone(),
-    )
-
-
 def resolve_activity_window(
     hass: HomeAssistant,
     away: Mapping[str, Any],
@@ -156,9 +150,9 @@ def resolve_activity_window(
         s_min = _start_min_for(base_date)
         if s_min is None or s_min == end_min:
             continue
-        start_dt = _combine_local(base_date, s_min)
+        start_dt = combine_local_minutes(base_date, s_min)
         end_date = base_date + timedelta(days=1) if end_min < s_min else base_date
-        end_dt = _combine_local(end_date, end_min)
+        end_dt = combine_local_minutes(end_date, end_min)
         if start_dt <= now_local < end_dt:
             return (True, base_date.isoformat(), start_dt, end_dt)
 

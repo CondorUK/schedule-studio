@@ -272,3 +272,63 @@ async def test_services_yaml_parses_cleanly_and_heavy_attributes_unrecorded(
     assert "conflicts" in ConflictsBinarySensor._unrecorded_attributes
     active_st = hass.states.get("sensor.schedule_studio_active_schedules")
     assert active_st is not None and "run_log" in active_st.attributes
+
+
+async def test_dynamic_switch_entities_attr_and_single_broadcast_discovery(
+    hass: HomeAssistant,
+) -> None:
+    """Regression (#8, #9): Switch exposes resolved dynamic entities and broadcast shares one discovery scan."""
+    from homeassistant.helpers import area_registry as ar
+
+    entry = await _setup_entry(hass)
+    rt = entry.runtime_data
+    area_reg = ar.async_get(hass)
+    ent_reg = er.async_get(hass)
+
+    den = area_reg.async_create("Den")
+    lamp = ent_reg.async_get_or_create("light", "demo", "den_lamp", suggested_object_id="den_lamp")
+    ent_reg.async_update_entity(lamp.entity_id, area_id=den.id)
+    hass.states.async_set(lamp.entity_id, STATE_OFF, {"friendly_name": "Den Lamp"})
+
+    await rt.store.async_upsert_schedule(
+        {
+            "id": "dyn_den",
+            "name": "Den Evening",
+            "days": ["mon"],
+            "time": "19:00",
+            "areas": [den.id],
+            "entities": [],
+        }
+    )
+    await hass.async_block_till_done()
+
+    sw_id = ent_reg.async_get_entity_id("switch", DOMAIN, f"{DOMAIN}_schedule_dyn_den")
+    assert sw_id is not None
+    assert hass.states.get(sw_id).attributes["entities"] == [lamp.entity_id]  # type: ignore[union-attr]
+
+    # Attach 3 simulated WS subscribers + existing sensors/switches -> ONE discovery call per broadcast
+    from custom_components.schedule_studio import discovery as disc_mod
+
+    orig_discover = disc_mod.async_discover_devices
+    call_count = 0
+
+    def _counting_discover(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        nonlocal call_count
+        call_count += 1
+        return orig_discover(*args, **kwargs)
+
+    unsubs = [
+        rt.add_update_listener(lambda: rt.build_state_payload(is_admin=True)),
+        rt.add_update_listener(lambda: rt.build_state_payload(is_admin=False)),
+        rt.add_update_listener(lambda: rt.build_state_payload(is_admin=True)),
+    ]
+    try:
+        with patch(
+            "custom_components.schedule_studio.async_discover_devices",
+            side_effect=_counting_discover,
+        ):
+            rt.notify_update()
+        assert call_count == 1
+    finally:
+        for unsub in unsubs:
+            unsub()

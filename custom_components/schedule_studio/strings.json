@@ -42,6 +42,10 @@
       "name": "Skip next run",
       "description": "Skip the next occurrence (or remaining Auto-Off leg if mid-cycle) of an enabled recurring schedule."
     },
+    "override_next": {
+      "name": "Override next run time",
+      "description": "Move the next occurrence (or remaining Auto-Off leg if mid-cycle) of an enabled recurring schedule to a one-time time, then return to normal automatically."
+    },
     "cancel_fade": {
       "name": "Cancel fade",
       "description": "Cancel one or all currently running Schedule Studio smooth fades."

@@ -44,6 +44,19 @@ class ResolvedTime:
     clamped_by: str = ""
 
 
+def combine_local_minutes(target_date: date, minutes: int) -> datetime:
+    """Combine a local calendar date and clamped minutes-since-midnight into a local datetime."""
+    clamped = max(0, min(1439, int(minutes)))
+    return datetime(
+        target_date.year,
+        target_date.month,
+        target_date.day,
+        clamped // 60,
+        clamped % 60,
+        tzinfo=dt_util.get_default_time_zone(),
+    )
+
+
 def _dt_to_local_minutes(dt_val: datetime) -> int:
     local_dt = dt_util.as_local(dt_val)
     return local_dt.hour * 60 + local_dt.minute

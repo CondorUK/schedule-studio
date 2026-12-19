@@ -167,7 +167,7 @@ class ScheduleSwitchEntity(SwitchEntity):
             "skip_active": meta["skip_active"],
             "skip_date": sched.get("skip_date", ""),
             "skip_mode": sched.get("skip_mode", ""),
-            "entities": list(sched.get("entities") or []),
+            "entities": meta["resolved_entities"],
             "is_one_off": bool(sched.get("is_one_off", False)),
         }
 

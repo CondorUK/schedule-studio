@@ -901,3 +901,50 @@ async def test_fade_supports_sub_minute_and_long_durations(hass: HomeAssistant) 
     await t_long
     long_calls = [c for c in calls if c[2].get("entity_id") == "light.sunrise_long"]
     assert len(long_calls) == 7  # ignition + 6 steps (would be 4 if clamped to 30m)
+
+
+async def test_parallel_fades_in_same_millisecond_get_unique_ids(hass: HomeAssistant) -> None:
+    """Regression (#5): Two fades started in the same millisecond never overwrite each other."""
+    from unittest.mock import patch
+
+    _register_mock_services(hass)
+    store = ScheduleStore(hass)
+    await store.async_load()
+    rescue = FadeRescueManager(hass, store)
+    gate = asyncio.Event()
+
+    async def _hold(_sec: float) -> None:
+        await gate.wait()
+
+    engine = FadeEngine(hass, rescue, ignition_timeout=0.1, sleep_fn=_hold)
+    for eid in ("light.room_a", "light.room_b"):
+        hass.states.async_set(
+            eid, STATE_ON, {"supported_color_modes": ["brightness"], "brightness": 200}
+        )
+
+    with patch(
+        "custom_components.schedule_studio.fade_engine.time.monotonic", return_value=123.456
+    ):
+        t1 = await engine.async_start_fade(
+            entities=["light.room_a"], direction="off", duration_minutes=2
+        )
+        t2 = await engine.async_start_fade(
+            entities=["light.room_b"], direction="off", duration_minutes=2
+        )
+
+    assert t1 is not None and t2 is not None
+    active = engine.active_fades
+    assert len(active) == 2
+    assert active[0]["fade_id"] != active[1]["fade_id"]
+
+    # Cancelling fade 1 leaves fade 2 intact
+    import contextlib
+
+    assert engine.cancel_fade(fade_id=active[0]["fade_id"]) == 1
+    with contextlib.suppress(asyncio.CancelledError):
+        await t1
+    assert len(engine.active_fades) == 1
+    assert engine.active_fades[0]["entities"] == ["light.room_b"]
+
+    gate.set()
+    await engine.async_stop()

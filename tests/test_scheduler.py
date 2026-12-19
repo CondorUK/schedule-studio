@@ -506,3 +506,40 @@ async def test_scheduler_dispatches_dynamic_area_and_auto_joins_new_bulb(
     fired_entities = {data["entity_id"] for _, _, data in calls}
     assert fired_entities == {"switch.lounge_a", "switch.lounge_c"}
     assert set(store.run_log[0]["entities"]) == {"switch.lounge_a", "switch.lounge_c"}
+
+
+async def test_scheduler_skips_dst_fallback_repeated_hour(hass: HomeAssistant) -> None:
+    """Regression (#4): Schedules in 01:00-01:59 fire once on DST fall-back night, not twice."""
+    from zoneinfo import ZoneInfo
+
+    await hass.config.async_set_time_zone("Europe/London")
+    calls = _register_services(hass)
+    hass.states.async_set("switch.porch", STATE_ON)
+
+    store = ScheduleStore(hass)
+    await store.async_load()
+    scheduler = ScheduleStudioScheduler(
+        hass, store, FadeEngine(hass, FadeRescueManager(hass, store))
+    )
+    await store.async_upsert_schedule(
+        {
+            "id": "late_off",
+            "name": "Late Off",
+            "days": ["sun"],
+            "time": "01:30",
+            "action": "off",
+            "fade_type": "fast",
+            "entities": ["switch.porch"],
+        }
+    )
+
+    london = ZoneInfo("Europe/London")
+    # 2026-10-25 is UK DST fall-back: 01:30 occurs at fold=0 (BST, 00:30 UTC) and fold=1 (GMT, 01:30 UTC)
+    first_pass = datetime(2026, 10, 25, 1, 30, tzinfo=london, fold=0)
+    second_pass = datetime(2026, 10, 25, 1, 30, tzinfo=london, fold=1)
+
+    await scheduler.async_handle_tick(first_pass)
+    await scheduler.async_handle_tick(second_pass)
+
+    assert len(calls) == 1
+    assert calls[0] == ("switch", "turn_off", {"entity_id": "switch.porch"})

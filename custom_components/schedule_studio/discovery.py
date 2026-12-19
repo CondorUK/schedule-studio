@@ -32,7 +32,7 @@ from homeassistant.helpers import (
     target as target_helper,
 )
 
-from .const import DEFAULT_MAX_KELVIN, DEFAULT_MIN_KELVIN
+from .const import DEFAULT_MAX_KELVIN, DEFAULT_MIN_KELVIN, DOMAIN
 
 _EXCLUDED_CATEGORIES = {EntityCategory.CONFIG, EntityCategory.DIAGNOSTIC}
 
@@ -256,7 +256,8 @@ def async_discover_devices(
         eid = state.entity_id
         ent_entry = ent_reg.async_get(eid)
         if ent_entry is not None and (
-            ent_entry.disabled_by is not None
+            ent_entry.platform == DOMAIN
+            or ent_entry.disabled_by is not None
             or ent_entry.hidden_by is not None
             or ent_entry.entity_category in _EXCLUDED_CATEGORIES
         ):

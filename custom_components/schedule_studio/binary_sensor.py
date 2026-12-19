@@ -9,7 +9,6 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import ScheduleStudioConfigEntry, ScheduleStudioRuntime
-from .conflicts import detect_conflicts
 from .const import DOMAIN
 
 
@@ -38,12 +37,7 @@ class ConflictsBinarySensor(BinarySensorEntity):
         self._conflicts: list[dict[str, Any]] = []
 
     def _refresh(self) -> None:
-        self._conflicts = detect_conflicts(
-            self._runtime.hass,
-            self._runtime.store.schedules,
-            sun_cache=self._runtime.scheduler.sun_cache,
-            settings=self._runtime.store.settings,
-        )
+        self._conflicts = self._runtime.get_conflicts()
 
     def _on_update(self) -> None:
         self._refresh()

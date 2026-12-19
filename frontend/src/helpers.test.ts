@@ -401,6 +401,23 @@ test("validateDraft catches missing name, days, and devices and isSettingsDirty 
     ),
     "Enabled (no rules active yet)",
   );
+
+  // Timeline shows today's jittered time on Today, and base time on future days (#6)
+  const jittered = makeSched({
+    id: "j1",
+    days: ["mon", "tue"],
+    time: "18:00",
+    resolved_start_time: "18:24",
+    away_jitter_start_min: 24,
+    has_off_time: true,
+    off_time: "22:00",
+    resolved_off_time: "21:45",
+    away_jitter_off_min: -15,
+  });
+  const monBars = buildTimelineBars([jittered], "mon", "2026-12-07", []);
+  const tueBars = buildTimelineBars([jittered], "tue", "2026-12-07", []);
+  assert.equal(monBars[0].timeRangeLabel, "18:24 → 21:45");
+  assert.equal(tueBars[0].timeRangeLabel, "18:00 → 22:00");
 });
 
 test("addMinutesHhmm, formatOverrideBadge, and buildTimelineBars honor one-time overrides", () => {

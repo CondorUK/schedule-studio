@@ -150,6 +150,7 @@ class FadeEngine:
         self._sleep = sleep_fn
         self._on_change = on_change
         self._active_fades: dict[str, ActiveFade] = {}
+        self._fade_seq = 0
 
     def _notify_change(self) -> None:
         if self._on_change is not None:
@@ -434,7 +435,11 @@ class FadeEngine:
         if not dimmable_caps:
             return None
 
-        fid = fade_id or f"{schedule_id or 'fade'}_{direction}_{int(time.monotonic() * 1000)}"
+        self._fade_seq += 1
+        fid = (
+            fade_id
+            or f"{schedule_id or 'fade'}_{direction}_{int(time.monotonic() * 1000)}_{self._fade_seq}"
+        )
 
         if direction == ACTION_ON:
             off_lamps: set[str] = set()
