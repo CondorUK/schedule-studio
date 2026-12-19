@@ -18,7 +18,6 @@ export interface SchedulesCallbacks {
   onClearSkip: (schedule: ScheduleItem) => void;
   onClearOverride: (schedule: ScheduleItem) => void;
   onToggleDeletedDrawer: () => void;
-  onToggleLogDrawer: () => void;
   onRestoreDeleted: (scheduleId: string) => void;
   onPurgeDeleted: (scheduleId?: string) => void;
 }
@@ -52,17 +51,9 @@ function formatDaysShort(sched: ScheduleItem): string {
   return sched.days.map((d) => d.charAt(0).toUpperCase() + d.slice(1)).join(" ");
 }
 
-function formatLogTime(iso: string): string {
-  const dt = new Date(iso);
-  if (Number.isNaN(dt.getTime())) return iso.slice(0, 16);
-  const hh = String(dt.getHours()).padStart(2, "0");
-  const mm = String(dt.getMinutes()).padStart(2, "0");
-  return `${dt.getDate()} ${dt.toLocaleString("en-GB", { month: "short" })} ${hh}:${mm}`;
-}
-
 export function renderSchedulesView(
   state: StudioState,
-  ui: { deletedOpen: boolean; logOpen: boolean },
+  ui: { deletedOpen: boolean },
   cb: SchedulesCallbacks,
 ): TemplateResult {
   const buckets = bucketSchedules(state.schedules, state.settings.buckets);
@@ -300,40 +291,5 @@ export function renderSchedulesView(
           </div>
         `
       : nothing}
-
-    <div class="sc-drawer">
-      <button class="sc-drawer-hdr" aria-expanded=${ui.logOpen} @click=${cb.onToggleLogDrawer}>
-        <span>Recent Run Log (${state.run_log.length})</span>
-        <ha-icon icon=${ui.logOpen ? "mdi:chevron-up" : "mdi:chevron-down"}></ha-icon>
-      </button>
-      ${ui.logOpen
-        ? html`
-            <div class="sc-drawer-body">
-              ${state.run_log.length === 0
-                ? html`<div class="sc-meta">No runs logged yet.</div>`
-                : state.run_log.slice(0, 20).map(
-                    (entry) => html`
-                      <div class="sc-drawer-row">
-                        <div>
-                          <strong>${entry.schedule_name}</strong>
-                          <span class="sc-meta"> · ${entry.leg}/${entry.action}</span>
-                          ${entry.shadow ? html`<span class="sc-pill amber">Shadow</span>` : nothing}
-                          ${entry.skipped ? html`<span class="sc-pill">Skipped</span>` : nothing}
-                          ${entry.overridden ? html`<span class="sc-pill">One-time</span>` : nothing}
-                          ${entry.away_sim ? html`<span class="sc-pill indigo">Away Sim</span>` : nothing}
-                          ${entry.away_jitter_min
-                            ? html`<span class="sc-pill indigo">
-                                Away ${entry.away_jitter_min > 0 ? `+${entry.away_jitter_min}` : entry.away_jitter_min}m
-                              </span>`
-                            : nothing}
-                        </div>
-                        <span class="sc-meta">${formatLogTime(entry.timestamp)}</span>
-                      </div>
-                    `,
-                  )}
-            </div>
-          `
-        : nothing}
-    </div>
   `;
 }

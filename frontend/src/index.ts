@@ -48,9 +48,11 @@ export class ScheduleStudioCard extends LitElement {
   @state() private _deviceSearch = "";
   @state() private _settingsDraft: StudioSettings | null = null;
   @state() private _deletedOpen = false;
-  @state() private _logOpen = false;
   @state() private _conflictsOpen = false;
   @state() private _awayConfigOpen = false;
+  @state() private _kelvinRangeOpen = false;
+  @state() private _hiddenDevicesOpen = false;
+  @state() private _advancedOpen = false;
   @state() private _busy = false;
   @state() private _editorValidation = false;
   @state() private _toast: {
@@ -1332,6 +1334,15 @@ export class ScheduleStudioCard extends LitElement {
                         onToggleAwayConfig: () => {
                           this._awayConfigOpen = !this._awayConfigOpen;
                         },
+                        onToggleKelvinRange: () => {
+                          this._kelvinRangeOpen = !this._kelvinRangeOpen;
+                        },
+                        onToggleHiddenDevices: () => {
+                          this._hiddenDevicesOpen = !this._hiddenDevicesOpen;
+                        },
+                        onToggleAdvanced: () => {
+                          this._advancedOpen = !this._advancedOpen;
+                        },
                         onPatchBucket: (key, val) => {
                           const cur = this._settingsDraft ?? structuredClone(st.settings);
                           this._settingsDraft = {
@@ -1402,11 +1413,17 @@ export class ScheduleStudioCard extends LitElement {
                         },
                         onError: (msg) => this._showToast("error", msg),
                       },
-                      { busy: this._busy, awayConfigOpen: this._awayConfigOpen },
+                      {
+                        busy: this._busy,
+                        awayConfigOpen: this._awayConfigOpen,
+                        kelvinRangeOpen: this._kelvinRangeOpen,
+                        hiddenDevicesOpen: this._hiddenDevicesOpen,
+                        advancedOpen: this._advancedOpen,
+                      },
                     )
                   : renderSchedulesView(
                       st,
-                      { deletedOpen: this._deletedOpen, logOpen: this._logOpen },
+                      { deletedOpen: this._deletedOpen },
                       {
                         onNewSchedule: () => this._openNewSchedule(),
                         onEditSchedule: (sched) => this._openEditSchedule(sched),
@@ -1446,9 +1463,6 @@ export class ScheduleStudioCard extends LitElement {
                           }),
                         onToggleDeletedDrawer: () => {
                           this._deletedOpen = !this._deletedOpen;
-                        },
-                        onToggleLogDrawer: () => {
-                          this._logOpen = !this._logOpen;
                         },
                         onRestoreDeleted: (id) =>
                           void this._send({

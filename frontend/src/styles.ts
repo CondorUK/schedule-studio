@@ -1390,6 +1390,78 @@ export const studioStyles = css`
     gap: 8px;
     flex-wrap: wrap;
   }
+  .st-preset-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px 18px;
+  }
+  .st-four-col {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .st-three-col {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+  }
+  @media (max-width: 680px) {
+    .st-preset-grid,
+    .st-three-col {
+      grid-template-columns: 1fr;
+    }
+    .st-four-col {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  .st-divider {
+    height: 1px;
+    background: var(--ss-border);
+    margin: 2px 0;
+  }
+  .st-subpanel {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 11px 13px;
+    border-radius: 12px;
+    border: 1px solid var(--ss-border);
+    background: var(--ss-track);
+  }
+  .st-sublabel {
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--secondary-text-color);
+  }
+  .st-backup-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 12px 16px;
+    border-radius: var(--ss-radius);
+    border: 1px solid var(--ss-border);
+    background: var(--ss-surface-soft);
+    box-shadow: var(--ss-shadow-sm);
+  }
+  .st-adv-section {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .st-drawer-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .st-drawer-title ha-icon {
+    --mdc-icon-size: 18px;
+    color: rgb(var(--ss-primary-rgb));
+  }
 
   .ed-input.invalid {
     border-color: rgb(var(--ss-red-rgb));
