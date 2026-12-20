@@ -2,7 +2,13 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-RAW_TARGET="${1:-/mnt/homeassistant/custom_components/schedule_studio}"
+RAW_TARGET="${1:-${SCHEDULE_STUDIO_HA_TARGET:-}}"
+if [[ -z "${RAW_TARGET}" ]]; then
+  echo "ERROR: Target path is required." >&2
+  echo "Usage: bash scripts/deploy_to_ha.sh /path/to/ha-config/custom_components/schedule_studio" >&2
+  echo "       or set SCHEDULE_STUDIO_HA_TARGET=/path/to/ha-config/custom_components/schedule_studio" >&2
+  exit 1
+fi
 # Strip trailing slashes so suffix checks cannot be bypassed
 TARGET_DIR="${RAW_TARGET%/}"
 
@@ -12,7 +18,7 @@ case "${TARGET_DIR}" in
   *)
     echo "ERROR: Refusing to deploy to '${TARGET_DIR}'." >&2
     echo "       Target path MUST end with '/custom_components/schedule_studio'." >&2
-    echo "       Usage: bash scripts/deploy_to_ha.sh [/path/to/ha-config/custom_components/schedule_studio]" >&2
+    echo "       Usage: bash scripts/deploy_to_ha.sh /path/to/ha-config/custom_components/schedule_studio" >&2
     exit 1
     ;;
 esac

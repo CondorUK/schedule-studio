@@ -6,7 +6,7 @@ services:
     ports:
       - "8124:8123"
     environment:
-      - TZ=Europe/London
+      - TZ=${TZ:-UTC}
     volumes:
       - ./dev_ha_config:/config
       - ../custom_components/schedule_studio:/config/custom_components/schedule_studio:ro
