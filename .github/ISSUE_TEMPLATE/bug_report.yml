@@ -14,7 +14,7 @@ body:
     id: ss_version
     attributes:
       label: Schedule Studio Version
-      placeholder: e.g. 1.0.0
+      placeholder: e.g. 0.1.0
     validations:
       required: true
   - type: textarea

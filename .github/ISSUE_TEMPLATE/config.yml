@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions, Setup Help & Bulb Compatibility
+    url: https://github.com/CondorUK/schedule-studio/discussions
+    about: Ask questions, share schedules, or report bulb compatibility in GitHub Discussions.
