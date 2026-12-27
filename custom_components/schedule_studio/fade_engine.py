@@ -27,6 +27,7 @@ from .const import (
     ACTION_ON,
     EVENT_FADE_COMPLETED,
     FADE_HS_OVERRIDE_TOLERANCE,
+    FADE_IGNITION_GRACE_SECONDS,
     FADE_IGNITION_TIMEOUT_SECONDS,
     FADE_KELVIN_OVERRIDE_TOLERANCE,
     FADE_OFF_GAMMA,
@@ -596,6 +597,10 @@ class FadeEngine:
         total_steps, actual_step_s, transition_s = _compute_fade_steps(
             duration_minutes, step_seconds
         )
+        # Track per-lamp ON confirmation so slow MQTT/cloud bulbs (e.g. 7-12s state lag) aren't
+        # prematurely dropped at Step 2 while still honoring instant manual-off overrides once ON.
+        seen_on: set[str] = set(glide_start.keys())
+        ignition_grace_s = max(FADE_IGNITION_GRACE_SECONDS, self._ignition_timeout)
         expected_prev: dict[str, int] = {eid: 1 for eid in off_lamps}
         expected_prev_prev: dict[str, int] = {eid: 1 for eid in off_lamps}
         expected_k_prev: dict[str, int] = {}
@@ -616,18 +621,22 @@ class FadeEngine:
                 expected_k_prev_prev[eid] = init_k
 
         for i in range(1, total_steps + 1):
+            elapsed_fade_s = (i - 1) * actual_step_s
             for eid in list(fade.active_lamps):
                 state = self._hass.states.get(eid)
                 if state is None or state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
                     fade.active_lamps.discard(eid)
                     fade.dropped_lamps.add(eid)
                     continue
-                # Wait until step 2 to check STATE_ON for off_lamps so slower-reporting bulbs aren't dropped
-                if (eid in glide_start or i > 1) and state.state != STATE_ON:
-                    fade.active_lamps.discard(eid)
-                    fade.dropped_lamps.add(eid)
+                if state.state != STATE_ON:
+                    if eid in seen_on or elapsed_fade_s >= ignition_grace_s:
+                        fade.active_lamps.discard(eid)
+                        fade.dropped_lamps.add(eid)
                     continue
-                if i > 1:
+
+                just_confirmed_on = eid not in seen_on
+                seen_on.add(eid)
+                if i > 1 and not just_confirmed_on:
                     cur_pct = _brightness_to_pct(state.attributes.get("brightness"))
                     brightness_overridden = cur_pct is not None and (
                         (

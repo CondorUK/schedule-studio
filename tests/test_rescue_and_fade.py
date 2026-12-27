@@ -948,3 +948,108 @@ async def test_parallel_fades_in_same_millisecond_get_unique_ids(hass: HomeAssis
 
     gate.set()
     await engine.async_stop()
+
+
+async def test_slow_reporting_mqtt_bulb_survives_step2_ignition_grace_and_manual_off_still_drops(
+    hass: HomeAssistant,
+) -> None:
+    """Slow MQTT/cloud bulbs taking 7-12s to report ON must not drop at Step 2 while stuck at 1%."""
+    calls: list[tuple[str, str, dict[str, Any]]] = []
+    slow_call_count = 0
+    manual_off_count = 0
+
+    async def _light_on(call: ServiceCall) -> None:
+        nonlocal slow_call_count, manual_off_count
+        data = dict(call.data)
+        eid = data["entity_id"]
+        calls.append(("light", "turn_on", data))
+        if eid == "light.fast_zigbee":
+            hass.states.async_set(
+                eid,
+                STATE_ON,
+                {
+                    "supported_color_modes": ["color_temp"],
+                    "brightness": round(data["brightness_pct"] * 255 / 100),
+                    "color_temp_kelvin": data.get("color_temp_kelvin", 2500),
+                },
+            )
+        elif eid == "light.slow_mqtt":
+            slow_call_count += 1
+            # Stays OFF through Step 0 (ignition) + Step 1 + Step 2 (~12s lag), reports ON on Step 3!
+            if slow_call_count >= 4:
+                hass.states.async_set(
+                    eid,
+                    STATE_ON,
+                    {
+                        "supported_color_modes": ["color_temp"],
+                        "brightness": round(data["brightness_pct"] * 255 / 100),
+                        "color_temp_kelvin": data.get("color_temp_kelvin", 2500),
+                    },
+                )
+        elif eid == "light.manual_off_early":
+            manual_off_count += 1
+            if manual_off_count == 1:
+                # Wakes immediately on Step 0, then user switches it OFF before Step 2
+                hass.states.async_set(
+                    eid,
+                    STATE_ON,
+                    {
+                        "supported_color_modes": ["color_temp"],
+                        "brightness": 3,
+                        "color_temp_kelvin": 2500,
+                    },
+                )
+            elif manual_off_count == 2:
+                # Simulate user turning it OFF right after Step 1
+                hass.states.async_set(eid, STATE_OFF, {"supported_color_modes": ["color_temp"]})
+        # light.unresponsive never reports ON
+
+    hass.services.async_register("light", "turn_on", _light_on)
+
+    async def _instant_sleep(_sec: float) -> None:
+        await asyncio.sleep(0)
+
+    store = ScheduleStore(hass)
+    await store.async_load()
+    rescue = FadeRescueManager(hass, store)
+    engine = FadeEngine(hass, rescue, ignition_timeout=0.1, sleep_fn=_instant_sleep)
+
+    for eid in (
+        "light.fast_zigbee",
+        "light.slow_mqtt",
+        "light.manual_off_early",
+        "light.unresponsive",
+    ):
+        hass.states.async_set(eid, STATE_OFF, {"supported_color_modes": ["color_temp"]})
+
+    # 1-minute fade with 6s steps -> 10 steps total (grace window 15s covers Steps 1, 2, 3)
+    task = await engine.async_start_fade(
+        entities=[
+            "light.fast_zigbee",
+            "light.slow_mqtt",
+            "light.manual_off_early",
+            "light.unresponsive",
+        ],
+        direction="on",
+        duration_minutes=1,
+        target_brightness=50,
+        target_kelvin=2500,
+        settings={"fade_step_seconds": 6},
+    )
+    assert task is not None
+    await task
+
+    slow_pcts = [c[2]["brightness_pct"] for c in calls if c[2]["entity_id"] == "light.slow_mqtt"]
+    fast_pcts = [c[2]["brightness_pct"] for c in calls if c[2]["entity_id"] == "light.fast_zigbee"]
+    manual_pcts = [
+        c[2]["brightness_pct"] for c in calls if c[2]["entity_id"] == "light.manual_off_early"
+    ]
+    dead_pcts = [c[2]["brightness_pct"] for c in calls if c[2]["entity_id"] == "light.unresponsive"]
+
+    # Slow MQTT bulb must NOT be dropped at Step 2 — must complete the full fade to 50%!
+    assert slow_pcts == fast_pcts
+    assert slow_pcts[-1] == 50
+    # Bulb that already woke ON and was then manually turned OFF drops immediately at Step 2
+    assert len(manual_pcts) == 2
+    # Truly dead bulb that never reports ON is dropped after the 15s grace window (Step 4)
+    assert len(dead_pcts) == 4  # Step 0 ignition + Steps 1, 2, 3 (elapsed 0s, 6s, 12s < 15s)
