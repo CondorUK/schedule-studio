@@ -244,11 +244,48 @@ export interface TimelineBar {
   fadeInPct: number;
   fadeOutPct: number;
   isSpan: boolean;
+  isOvernightHead: boolean;
   isOvernightTail: boolean;
   hasConflict: boolean;
   oneOffLabel: string;
   isOneTimeOverride?: boolean;
   timeRangeLabel: string;
+  startMin: number;
+  offMin: number | null;
+  targetDateIso: string;
+  viewDateIso: string;
+  isSkippedDay: boolean;
+  sunTriggerLabel: string;
+  awayJitterMin: number;
+}
+
+export type TimelineDragMode = "edit" | "move_once";
+export type TimelineDragKind = "start" | "end" | "move";
+
+export interface TimelineDragCapabilities {
+  canStart: boolean;
+  canEnd: boolean;
+  canMove: boolean;
+  isMidCycleOffOnly: boolean;
+  reason?: string;
+}
+
+export interface TimelineDragPreview {
+  startMin: number;
+  offMin: number | null;
+  leftPct: number;
+  widthPct: number;
+  guidePct: number;
+  tooltip: string;
+  timeRangeLabel: string;
+  clampedSunLimit: boolean;
+  changed: boolean;
+}
+
+export interface AwayActivityBand {
+  leftPct: number;
+  widthPct: number;
+  label: string;
 }
 
 export function getSunTimesForDate(
@@ -379,6 +416,25 @@ export function buildTimelineBars(
     const oneOffLabel = sched.is_one_off ? formatShortDate(sched.one_off_date) : "";
     const hasConflict = conflictIds.has(sched.id);
     const ov = !sched.is_one_off ? (sched.next_override ?? null) : null;
+    const sunTriggerLabel =
+      sched.trigger_type === "sunrise" || sched.trigger_type === "sunset"
+        ? `${sched.trigger_type === "sunrise" ? "Sunrise" : "Sunset"}${
+            sched.sun_offset === 0
+              ? ""
+              : sched.sun_offset > 0
+                ? ` +${sched.sun_offset}m`
+                : ` ${sched.sun_offset}m`
+          }`
+        : "";
+    const awayJitterMin = targetIso === todayIso ? (sched.away_jitter_start_min ?? 0) : 0;
+    const isStartSkippedDay = Boolean(
+      sched.skip_active && sched.skip_mode === "cycle" && sched.skip_date === targetIso,
+    );
+    const isTailSkippedDay = Boolean(
+      sched.skip_active &&
+        ((sched.skip_mode === "off_only" && sched.skip_date === targetIso) ||
+          (sched.skip_mode === "cycle" && sched.skip_date === prevIso)),
+    );
 
     const normalStartSuppressed = Boolean(ov && ov.mode === "cycle" && ov.for_date === targetIso);
     const normalTailSuppressed = Boolean(
@@ -401,10 +457,18 @@ export function buildTimelineBars(
         fadeInPct: 0,
         fadeOutPct,
         isSpan: true,
+        isOvernightHead: false,
         isOvernightTail: true,
         hasConflict,
         oneOffLabel,
         timeRangeLabel: `00:00 → ${formatHhmm(offMin)}`,
+        startMin: prevStartMin ?? startMin,
+        offMin,
+        targetDateIso: prevIso,
+        viewDateIso: targetIso,
+        isSkippedDay: isTailSkippedDay,
+        sunTriggerLabel: "",
+        awayJitterMin: 0,
       });
     }
 
@@ -435,11 +499,21 @@ export function buildTimelineBars(
           fadeInPct,
           fadeOutPct,
           isSpan: true,
+          isOvernightHead: effOvernight,
           isOvernightTail: false,
           hasConflict,
           oneOffLabel,
           isOneTimeOverride: isMovedOff,
           timeRangeLabel: `${formatHhmm(startMin)} → ${formatHhmm(effOffMin)}${effOvernight ? " (+1d)" : ""}`,
+          startMin,
+          offMin: effOffMin,
+          targetDateIso: targetIso,
+          viewDateIso: targetIso,
+          isSkippedDay:
+            isStartSkippedDay ||
+            Boolean(sched.skip_active && sched.skip_mode === "off_only" && sched.skip_date === targetIso),
+          sunTriggerLabel,
+          awayJitterMin,
         });
       } else {
         const spanMin = Math.max(20, fadeMin);
@@ -452,10 +526,18 @@ export function buildTimelineBars(
           fadeInPct: sched.action === "on" && fadeMin > 0 ? widthPct : 0,
           fadeOutPct: sched.action === "off" && fadeMin > 0 ? widthPct : 0,
           isSpan: false,
+          isOvernightHead: false,
           isOvernightTail: false,
           hasConflict,
           oneOffLabel,
           timeRangeLabel: `${formatHhmm(startMin)}${fadeMin > 0 ? ` (${formatFadeDuration(fadeMin)} fade)` : ""}`,
+          startMin,
+          offMin: null,
+          targetDateIso: targetIso,
+          viewDateIso: targetIso,
+          isSkippedDay: isStartSkippedDay,
+          sunTriggerLabel,
+          awayJitterMin,
         });
       }
     }
@@ -482,11 +564,19 @@ export function buildTimelineBars(
             fadeInPct,
             fadeOutPct,
             isSpan: true,
+            isOvernightHead: ovOvernight,
             isOvernightTail: false,
             hasConflict: false,
             oneOffLabel: "",
             isOneTimeOverride: true,
             timeRangeLabel: `${formatHhmm(ovStartMin)} → ${formatHhmm(ovOffMin)}${ovOvernight ? " (+1d)" : ""}`,
+            startMin: ovStartMin,
+            offMin: ovOffMin,
+            targetDateIso: ov.for_date,
+            viewDateIso: targetIso,
+            isSkippedDay: false,
+            sunTriggerLabel: "",
+            awayJitterMin: 0,
           });
         } else {
           const spanMin = Math.max(20, fadeMin);
@@ -499,11 +589,19 @@ export function buildTimelineBars(
             fadeInPct: sched.action === "on" && fadeMin > 0 ? widthPct : 0,
             fadeOutPct: sched.action === "off" && fadeMin > 0 ? widthPct : 0,
             isSpan: false,
+            isOvernightHead: false,
             isOvernightTail: false,
             hasConflict: false,
             oneOffLabel: "",
             isOneTimeOverride: true,
             timeRangeLabel: `${formatHhmm(ovStartMin)}${fadeMin > 0 ? ` (${formatFadeDuration(fadeMin)} fade)` : ""}`,
+            startMin: ovStartMin,
+            offMin: null,
+            targetDateIso: ov.for_date,
+            viewDateIso: targetIso,
+            isSkippedDay: false,
+            sunTriggerLabel: "",
+            awayJitterMin: 0,
           });
         }
       }
@@ -526,11 +624,19 @@ export function buildTimelineBars(
           fadeInPct: 0,
           fadeOutPct,
           isSpan: true,
+          isOvernightHead: false,
           isOvernightTail: true,
           hasConflict: false,
           oneOffLabel: "",
           isOneTimeOverride: true,
           timeRangeLabel: `00:00 → ${formatHhmm(ovOffMin)}`,
+          startMin: ovStartMin ?? prevStartMin ?? startMin,
+          offMin: ovOffMin,
+          targetDateIso: ov.for_date,
+          viewDateIso: targetIso,
+          isSkippedDay: false,
+          sunTriggerLabel: "",
+          awayJitterMin: 0,
         });
       }
     }
@@ -538,6 +644,366 @@ export function buildTimelineBars(
 
   bars.sort((a, b) => a.leftPct - b.leftPct || a.schedule.name.localeCompare(b.schedule.name));
   return bars;
+}
+
+function clampNum(v: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+function formatDurationShort(minutes: number): string {
+  const m = Math.max(0, Math.round(minutes));
+  const h = Math.floor(m / 60);
+  const rem = m % 60;
+  if (h === 0) return `${rem}m`;
+  return rem === 0 ? `${h}h` : `${h}h ${rem}m`;
+}
+
+function clampSunMinute(
+  triggerType: TriggerType,
+  rawMin: number,
+  mode: TimelineDragMode,
+  daySun: SunDayTimes,
+): { minutes: number; clamped: boolean; sunTag: string } {
+  if (mode !== "edit" || (triggerType !== "sunrise" && triggerType !== "sunset")) {
+    return { minutes: clampNum(rawMin, 0, 1435), clamped: false, sunTag: "" };
+  }
+  const base = parseHhmm(triggerType === "sunrise" ? daySun.sunrise : daySun.sunset);
+  if (base === null) {
+    return { minutes: clampNum(rawMin, 0, 1435), clamped: false, sunTag: "" };
+  }
+  const lo = Math.max(0, base - 180);
+  const hi = Math.min(1435, base + 180);
+  const clampedVal = clampNum(rawMin, lo, hi);
+  const clamped = rawMin < base - 180 || rawMin > base + 180;
+  const diff = Math.round(clampedVal - base);
+  const name = triggerType === "sunrise" ? "Sunrise" : "Sunset";
+  const offsetStr = diff === 0 ? "" : diff > 0 ? ` +${diff}m` : ` ${diff}m`;
+  return {
+    minutes: clampedVal,
+    clamped,
+    sunTag: `${name}${offsetStr}${clamped ? " (max)" : ""}`,
+  };
+}
+
+export function getBarDragCapabilities(
+  bar: TimelineBar,
+  mode: TimelineDragMode,
+  canEdit: boolean,
+  todayIso: string,
+): TimelineDragCapabilities {
+  if (mode === "edit") {
+    if (!canEdit) {
+      return {
+        canStart: false,
+        canEnd: false,
+        canMove: false,
+        isMidCycleOffOnly: false,
+        reason: "Switch to Move once to adjust times",
+      };
+    }
+    if (bar.isOvernightTail) {
+      return { canStart: false, canEnd: true, canMove: false, isMidCycleOffOnly: false };
+    }
+    if (bar.isOvernightHead) {
+      return { canStart: true, canEnd: false, canMove: true, isMidCycleOffOnly: false };
+    }
+    if (bar.isSpan) {
+      return { canStart: true, canEnd: true, canMove: true, isMidCycleOffOnly: false };
+    }
+    return { canStart: false, canEnd: false, canMove: true, isMidCycleOffOnly: false };
+  }
+
+  // Move once mode
+  if (bar.schedule.is_one_off) {
+    return {
+      canStart: false,
+      canEnd: false,
+      canMove: false,
+      isMidCycleOffOnly: false,
+      reason: "One-Off schedule — switch to Edit schedule to move",
+    };
+  }
+  const isMidCycle = Boolean(
+    bar.schedule.next_run_leg === "off" &&
+      bar.schedule.has_off_time &&
+      bar.schedule.action === "on" &&
+      (bar.viewDateIso === todayIso ||
+        (bar.isOvernightTail && bar.targetDateIso === addDaysIso(todayIso, -1))),
+  );
+  if (isMidCycle) {
+    if (bar.isOvernightHead) {
+      return {
+        canStart: false,
+        canEnd: false,
+        canMove: false,
+        isMidCycleOffOnly: true,
+        reason: "Mid-cycle — switch to tomorrow to drag Auto-Off",
+      };
+    }
+    return { canStart: false, canEnd: true, canMove: false, isMidCycleOffOnly: true };
+  }
+
+  if (bar.isOvernightTail) {
+    if (bar.targetDateIso < todayIso) {
+      return {
+        canStart: false,
+        canEnd: false,
+        canMove: false,
+        isMidCycleOffOnly: false,
+        reason: "Started yesterday — switch to Edit schedule",
+      };
+    }
+    return { canStart: false, canEnd: true, canMove: false, isMidCycleOffOnly: false };
+  }
+  if (bar.isOvernightHead) {
+    return { canStart: true, canEnd: false, canMove: true, isMidCycleOffOnly: false };
+  }
+  if (bar.isSpan) {
+    return { canStart: true, canEnd: true, canMove: true, isMidCycleOffOnly: false };
+  }
+  return { canStart: false, canEnd: false, canMove: true, isMidCycleOffOnly: false };
+}
+
+export function computeTimelineDrag(
+  bar: TimelineBar,
+  kind: TimelineDragKind,
+  deltaMinutes: number,
+  mode: TimelineDragMode,
+  daySun: SunDayTimes,
+  snapMin = 5,
+): TimelineDragPreview {
+  const snap = (m: number) => Math.round(m / snapMin) * snapMin;
+  const snappedDelta = snap(deltaMinutes);
+  const sched = bar.schedule;
+  const fadeMin = sched.fade_type === "slow" ? Math.max(0, sched.fade_duration) : 0;
+
+  let nextStart = bar.startMin;
+  let nextOff = bar.offMin;
+  let clampedSunLimit = false;
+  let sunTag = "";
+  let guideMin = bar.startMin;
+
+  if (bar.isOvernightTail && bar.offMin !== null) {
+    const rawOff = snap(bar.offMin + deltaMinutes);
+    const maxOff = Math.max(15, bar.startMin - 15);
+    const offRes = clampSunMinute(
+      sched.off_trigger_type,
+      clampNum(rawOff, 5, Math.min(1435, maxOff)),
+      mode,
+      daySun,
+    );
+    nextOff = clampNum(offRes.minutes, 5, Math.min(1435, maxOff));
+    clampedSunLimit = offRes.clamped;
+    sunTag = offRes.sunTag;
+    guideMin = nextOff;
+  } else if (bar.isOvernightHead && bar.offMin !== null) {
+    if (kind === "start") {
+      const minStart = Math.min(1435, bar.offMin + 15);
+      const rawStart = snap(bar.startMin + deltaMinutes);
+      const startRes = clampSunMinute(
+        sched.trigger_type,
+        clampNum(rawStart, minStart, 1435),
+        mode,
+        daySun,
+      );
+      nextStart = clampNum(startRes.minutes, minStart, 1435);
+      clampedSunLimit = startRes.clamped;
+      sunTag = startRes.sunTag;
+      guideMin = nextStart;
+    } else {
+      // Slide both start and overnight off together while keeping overnight structure valid
+      const minDelta = Math.max(-bar.offMin + 5, -bar.startMin + bar.offMin + 15);
+      const maxDelta = 1435 - bar.startMin;
+      const effDelta = clampNum(snappedDelta, minDelta, maxDelta);
+      const startRes = clampSunMinute(sched.trigger_type, bar.startMin + effDelta, mode, daySun);
+      const appliedDelta = startRes.minutes - bar.startMin;
+      nextStart = startRes.minutes;
+      nextOff = clampNum(bar.offMin + appliedDelta, 5, nextStart - 15);
+      clampedSunLimit = startRes.clamped;
+      sunTag = startRes.sunTag;
+      guideMin = nextStart;
+    }
+  } else if (bar.isSpan && bar.offMin !== null) {
+    if (kind === "start") {
+      const rawStart = snap(bar.startMin + deltaMinutes);
+      const maxStart = Math.max(0, bar.offMin - 15);
+      const startRes = clampSunMinute(
+        sched.trigger_type,
+        clampNum(rawStart, 0, maxStart),
+        mode,
+        daySun,
+      );
+      nextStart = clampNum(startRes.minutes, 0, maxStart);
+      clampedSunLimit = startRes.clamped;
+      sunTag = startRes.sunTag;
+      guideMin = nextStart;
+    } else if (kind === "end") {
+      const rawOff = snap(bar.offMin + deltaMinutes);
+      const minOff = Math.min(1435, bar.startMin + 15);
+      const offRes = clampSunMinute(
+        sched.off_trigger_type,
+        clampNum(rawOff, minOff, 1435),
+        mode,
+        daySun,
+      );
+      nextOff = clampNum(offRes.minutes, minOff, 1435);
+      clampedSunLimit = offRes.clamped;
+      sunTag = offRes.sunTag;
+      guideMin = nextOff;
+    } else {
+      const dur = Math.max(15, bar.offMin - bar.startMin);
+      const rawStart = clampNum(snap(bar.startMin + deltaMinutes), 0, 1435 - dur);
+      const startRes = clampSunMinute(sched.trigger_type, rawStart, mode, daySun);
+      let effStart = clampNum(startRes.minutes, 0, 1435 - dur);
+      let effOff = effStart + dur;
+      clampedSunLimit = startRes.clamped;
+      sunTag = startRes.sunTag;
+      if (mode === "edit" && (sched.off_trigger_type === "sunrise" || sched.off_trigger_type === "sunset")) {
+        const offRes = clampSunMinute(sched.off_trigger_type, effOff, mode, daySun);
+        if (offRes.clamped) {
+          effOff = offRes.minutes;
+          effStart = clampNum(effOff - dur, 0, effOff - 15);
+          clampedSunLimit = true;
+        }
+      }
+      nextStart = effStart;
+      nextOff = effOff;
+      guideMin = nextStart;
+    }
+  } else {
+    // Single-action point bar
+    const rawStart = clampNum(snap(bar.startMin + deltaMinutes), 0, 1435);
+    const startRes = clampSunMinute(sched.trigger_type, rawStart, mode, daySun);
+    nextStart = startRes.minutes;
+    clampedSunLimit = startRes.clamped;
+    sunTag = startRes.sunTag;
+    guideMin = nextStart;
+  }
+
+  let leftPct: number;
+  let widthPct: number;
+  let timeRangeLabel: string;
+  let tooltip: string;
+
+  if (bar.isOvernightTail && nextOff !== null) {
+    leftPct = 0;
+    widthPct = Math.max(1.2, (nextOff / 1440) * 100);
+    timeRangeLabel = `00:00 → ${formatHhmm(nextOff)}`;
+    tooltip = `${sunTag ? `${sunTag} · ` : ""}Auto-Off ${formatHhmm(nextOff)}`;
+  } else if (bar.isOvernightHead && nextOff !== null) {
+    leftPct = (nextStart / 1440) * 100;
+    widthPct = Math.max(1.2, ((1440 - nextStart) / 1440) * 100);
+    const dur = 1440 - nextStart + nextOff;
+    timeRangeLabel = `${formatHhmm(nextStart)} → ${formatHhmm(nextOff)} (+1d)`;
+    tooltip = `${sunTag ? `${sunTag} · ` : ""}${formatHhmm(nextStart)} → ${formatHhmm(nextOff)} (+1d · ${formatDurationShort(dur)})`;
+  } else if (bar.isSpan && nextOff !== null) {
+    leftPct = (nextStart / 1440) * 100;
+    const endMin = Math.max(nextStart + 15, nextOff);
+    widthPct = Math.min(100 - leftPct, Math.max(1.2, ((endMin - nextStart) / 1440) * 100));
+    timeRangeLabel = `${formatHhmm(nextStart)} → ${formatHhmm(nextOff)}`;
+    tooltip = `${sunTag ? `${sunTag} · ` : ""}${timeRangeLabel} (${formatDurationShort(nextOff - nextStart)})`;
+  } else {
+    leftPct = (nextStart / 1440) * 100;
+    const spanMin = Math.max(20, fadeMin);
+    widthPct = Math.min(100 - leftPct, (spanMin / 1440) * 100);
+    timeRangeLabel = `${formatHhmm(nextStart)}${fadeMin > 0 ? ` (${formatFadeDuration(fadeMin)} fade)` : ""}`;
+    tooltip = `${sunTag ? `${sunTag} · ` : ""}${timeRangeLabel}`;
+  }
+
+  return {
+    startMin: nextStart,
+    offMin: nextOff,
+    leftPct,
+    widthPct,
+    guidePct: (guideMin / 1440) * 100,
+    tooltip,
+    timeRangeLabel,
+    clampedSunLimit,
+    changed: nextStart !== bar.startMin || nextOff !== bar.offMin,
+  };
+}
+
+export function buildTimelineEditSchedule(
+  bar: TimelineBar,
+  preview: TimelineDragPreview,
+  daySun: SunDayTimes,
+): ScheduleItem {
+  const next = structuredClone(bar.schedule);
+  if (next.trigger_type === "sunrise" || next.trigger_type === "sunset") {
+    const base = parseHhmm(next.trigger_type === "sunrise" ? daySun.sunrise : daySun.sunset);
+    if (base !== null) {
+      next.sun_offset = clampNum(Math.round(preview.startMin - base), -180, 180);
+    }
+  } else {
+    next.time = formatHhmm(preview.startMin);
+  }
+
+  if (next.has_off_time && next.action === "on" && preview.offMin !== null) {
+    if (next.off_trigger_type === "sunrise" || next.off_trigger_type === "sunset") {
+      const offBase = parseHhmm(
+        next.off_trigger_type === "sunrise" ? daySun.sunrise : daySun.sunset,
+      );
+      if (offBase !== null) {
+        next.off_sun_offset = clampNum(Math.round(preview.offMin - offBase), -180, 180);
+      }
+    } else {
+      next.off_time = formatHhmm(preview.offMin);
+    }
+  }
+  return next;
+}
+
+export function buildTimelineMoveOnceRequest(
+  bar: TimelineBar,
+  preview: TimelineDragPreview,
+  isMidCycleOffOnly: boolean,
+): { schedule_id: string; for_date: string; start_time?: string; off_time?: string } {
+  if (isMidCycleOffOnly && preview.offMin !== null) {
+    return {
+      schedule_id: bar.schedule.id,
+      for_date: bar.viewDateIso,
+      off_time: formatHhmm(preview.offMin),
+    };
+  }
+  const req: { schedule_id: string; for_date: string; start_time?: string; off_time?: string } = {
+    schedule_id: bar.schedule.id,
+    for_date: bar.targetDateIso,
+    start_time: formatHhmm(preview.startMin),
+  };
+  if (bar.schedule.has_off_time && bar.schedule.action === "on" && preview.offMin !== null) {
+    req.off_time = formatHhmm(preview.offMin);
+  }
+  return req;
+}
+
+export function getAwayActivityBands(
+  away: AwayModeSettings | undefined,
+  daySun: SunDayTimes,
+): AwayActivityBand[] {
+  if (!away?.enabled || !away.activity_enabled || away.activity_entities.length === 0) {
+    return [];
+  }
+  const startMin =
+    away.activity_start_type === "sunset"
+      ? parseHhmm(daySun.sunset)
+      : parseHhmm(away.activity_start_time);
+  const endMin = parseHhmm(away.activity_end_time);
+  if (startMin === null || endMin === null || startMin === endMin) return [];
+  const label = `${formatHhmm(startMin)}–${formatHhmm(endMin)}`;
+  if (endMin > startMin) {
+    return [
+      {
+        leftPct: (startMin / 1440) * 100,
+        widthPct: ((endMin - startMin) / 1440) * 100,
+        label,
+      },
+    ];
+  }
+  // Overnight Away activity window split into evening head + morning tail
+  return [
+    { leftPct: 0, widthPct: (endMin / 1440) * 100, label },
+    { leftPct: (startMin / 1440) * 100, widthPct: ((1440 - startMin) / 1440) * 100, label },
+  ];
 }
 
 export function createEmptyDraft(settings: StudioSettings, todayIso: string): ScheduleItem {

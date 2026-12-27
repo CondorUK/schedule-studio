@@ -4,21 +4,35 @@ import "./card-editor.ts";
 import { renderEditorView } from "./editor-view.ts";
 import {
   addMinutesHhmm,
+  buildTimelineEditSchedule,
+  buildTimelineMoveOnceRequest,
+  computeTimelineDrag,
   createEmptyDraft,
   defaultAwayMode,
   describeAwayModeSummary,
   describeSkipAction,
+  formatShortDate,
+  getBarDragCapabilities,
   isDraftDirty,
   isSettingsDirty,
   parseHhmm,
   serializeScheduleForUpsert,
   validateDraft,
   weekdayFromIso,
+  type TimelineBar,
+  type TimelineDragKind,
+  type TimelineDragMode,
+  type TimelineDragPreview,
 } from "./helpers.ts";
 import { renderSchedulesView } from "./schedules-view.ts";
 import { renderSettingsView } from "./settings-view.ts";
 import { studioStyles } from "./styles.ts";
-import { renderTimelineView } from "./timeline-view.ts";
+import { timelineStyles } from "./timeline-styles.ts";
+import {
+  renderTimelineView,
+  type TimelineActiveDrag,
+  type TimelineLayout,
+} from "./timeline-view.ts";
 import type {
   HomeAssistant,
   ScheduleItem,
@@ -26,6 +40,7 @@ import type {
   StudioSettings,
   StudioState,
   StudioTab,
+  SunDayTimes,
   WeekdayKey,
 } from "./types.ts";
 
@@ -43,6 +58,9 @@ export class ScheduleStudioCard extends LitElement {
   @state() private _studio: StudioState | null = null;
   @state() private _tab: StudioTab = "schedules";
   @state() private _selectedDay: WeekdayKey = "mon";
+  @state() private _timelineLayout: TimelineLayout = ScheduleStudioCard._loadTimelineLayout();
+  @state() private _timelineDragMode: TimelineDragMode = "edit";
+  @state() private _timelineActiveDrag: TimelineActiveDrag | null = null;
   @state() private _draft: ScheduleItem | null = null;
   @state() private _editingSavedId: string | null = null;
   @state() private _deviceSearch = "";
@@ -85,9 +103,46 @@ export class ScheduleStudioCard extends LitElement {
   private _lastDefaultTab: StudioTab | undefined;
   private _toastTimer: number | null = null;
   private _wasModalOpen = false;
+  private _timelineDragSession: {
+    bar: TimelineBar;
+    kind: TimelineDragKind;
+    daySun: SunDayTimes;
+    mode: TimelineDragMode;
+    isMidCycleOffOnly: boolean;
+    pointerId: number;
+    pointerType: string;
+    startX: number;
+    startY: number;
+    trackWidth: number;
+    barEl: HTMLElement | null;
+    engaged: boolean;
+    preview: TimelineDragPreview;
+  } | null = null;
+
+  private static _loadTimelineLayout(): TimelineLayout {
+    try {
+      const saved = window.localStorage.getItem("schedule_studio.timeline_layout");
+      return saved === "compact" ? "compact" : "cards";
+    } catch {
+      return "cards";
+    }
+  }
+
+  private _setTimelineLayout(layout: TimelineLayout): void {
+    this._timelineLayout = layout;
+    try {
+      window.localStorage.setItem("schedule_studio.timeline_layout", layout);
+    } catch {
+      // Ignore storage quota / private mode restrictions
+    }
+  }
 
   private _handleKeyDown = (e: KeyboardEvent): void => {
     if (e.key !== "Escape") return;
+    if (this._timelineDragSession) {
+      this._cancelTimelineDrag();
+      return;
+    }
     if (
       this._skipModal ||
       this._previewModal ||
@@ -103,7 +158,7 @@ export class ScheduleStudioCard extends LitElement {
     }
   };
 
-  static styles = studioStyles;
+  static styles = [studioStyles, timelineStyles];
 
   public static getConfigElement(): HTMLElement {
     return document.createElement("schedule-studio-card-editor");
@@ -151,6 +206,7 @@ export class ScheduleStudioCard extends LitElement {
   public disconnectedCallback(): void {
     super.disconnectedCallback();
     window.removeEventListener("keydown", this._handleKeyDown);
+    this._cancelTimelineDrag();
     this._clearToastTimer();
     this._teardownSub();
   }
@@ -424,6 +480,215 @@ export class ScheduleStudioCard extends LitElement {
     a.download = `schedule-studio-backup-${this._studio?.sun_times.date ?? "export"}.json`;
     a.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  private _startTimelineDrag(
+    e: PointerEvent,
+    bar: TimelineBar,
+    kind: TimelineDragKind,
+    daySun: SunDayTimes,
+  ): void {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    const st = this._studio;
+    if (!st || this._busy) return;
+    const mode: TimelineDragMode = st.permissions.can_edit ? this._timelineDragMode : "move_once";
+    const caps = getBarDragCapabilities(bar, mode, st.permissions.can_edit, st.sun_times.date);
+    if (
+      (kind === "start" && !caps.canStart) ||
+      (kind === "end" && !caps.canEnd) ||
+      (kind === "move" && !caps.canMove)
+    ) {
+      return;
+    }
+
+    const targetEl = e.currentTarget as HTMLElement | null;
+    const trackEl = targetEl?.closest<HTMLElement>("[data-tl-track]") ?? null;
+    const barEl = targetEl?.closest<HTMLElement>(".tl-bar") ?? targetEl;
+    if (!trackEl) return;
+    const trackWidth = Math.max(100, trackEl.getBoundingClientRect().width);
+
+    // Prevent text selection on mouse and immediately lock handles on touch;
+    // leave touch bar-body drags unlocked until horizontal swipe intent is clear.
+    if (e.pointerType !== "touch" || kind !== "move") {
+      e.preventDefault();
+    }
+
+    this._cancelTimelineDrag();
+    const initialPreview = computeTimelineDrag(bar, kind, 0, mode, daySun);
+    const engageImmediately = kind !== "move";
+    this._timelineDragSession = {
+      bar,
+      kind,
+      daySun,
+      mode,
+      isMidCycleOffOnly: caps.isMidCycleOffOnly,
+      pointerId: e.pointerId,
+      pointerType: e.pointerType,
+      startX: e.clientX,
+      startY: e.clientY,
+      trackWidth,
+      barEl,
+      engaged: engageImmediately,
+      preview: initialPreview,
+    };
+    if (engageImmediately) {
+      this._timelineActiveDrag = { barKey: bar.key, kind, preview: initialPreview };
+    }
+    window.addEventListener("pointermove", this._onTimelinePointerMove);
+    window.addEventListener("pointerup", this._onTimelinePointerUp);
+    window.addEventListener("pointercancel", this._onTimelinePointerCancel);
+  }
+
+  private _onTimelinePointerMove = (e: PointerEvent): void => {
+    const sess = this._timelineDragSession;
+    if (!sess || e.pointerId !== sess.pointerId) return;
+    const dx = e.clientX - sess.startX;
+    const dy = e.clientY - sess.startY;
+
+    if (!sess.engaged) {
+      if (sess.pointerType === "touch") {
+        // Yield to native vertical scrolling if user swipes vertically
+        if (Math.abs(dy) >= 6 && Math.abs(dy) > Math.abs(dx)) {
+          this._cancelTimelineDrag();
+          return;
+        }
+        if (Math.abs(dx) < 6) return;
+      } else if (Math.abs(dx) < 3) {
+        return;
+      }
+      sess.engaged = true;
+    }
+
+    const deltaMin = (dx / sess.trackWidth) * 1440;
+    const preview = computeTimelineDrag(sess.bar, sess.kind, deltaMin, sess.mode, sess.daySun);
+    sess.preview = preview;
+    this._timelineActiveDrag = { barKey: sess.bar.key, kind: sess.kind, preview };
+  };
+
+  private _onTimelinePointerUp = (e: PointerEvent): void => {
+    const sess = this._timelineDragSession;
+    if (!sess || e.pointerId !== sess.pointerId) return;
+    this._detachTimelineListeners();
+    this._timelineDragSession = null;
+    this._timelineActiveDrag = null;
+
+    if (!sess.engaged) {
+      // Plain click/tap on the bar body without dragging opens the Editor if permitted
+      if (sess.kind === "move" && this._studio?.permissions.can_edit) {
+        this._openEditSchedule(sess.bar.schedule);
+      }
+      return;
+    }
+
+    if (sess.barEl) {
+      sess.barEl.dataset.justDragged = "1";
+    }
+    if (sess.preview.changed) {
+      void this._commitTimelineDrag(sess);
+    }
+  };
+
+  private _onTimelinePointerCancel = (e: PointerEvent): void => {
+    const sess = this._timelineDragSession;
+    if (!sess || e.pointerId !== sess.pointerId) return;
+    this._cancelTimelineDrag();
+  };
+
+  private _detachTimelineListeners(): void {
+    window.removeEventListener("pointermove", this._onTimelinePointerMove);
+    window.removeEventListener("pointerup", this._onTimelinePointerUp);
+    window.removeEventListener("pointercancel", this._onTimelinePointerCancel);
+  }
+
+  private _cancelTimelineDrag(): void {
+    this._detachTimelineListeners();
+    this._timelineDragSession = null;
+    this._timelineActiveDrag = null;
+  }
+
+  private async _commitTimelineDrag(sess: {
+    bar: TimelineBar;
+    daySun: SunDayTimes;
+    mode: TimelineDragMode;
+    isMidCycleOffOnly: boolean;
+    preview: TimelineDragPreview;
+  }): Promise<void> {
+    const { bar, daySun, mode, isMidCycleOffOnly, preview } = sess;
+    await this._withBusy(async () => {
+      if (mode === "edit") {
+        const prevSched = structuredClone(bar.schedule);
+        const nextSched = buildTimelineEditSchedule(bar, preview, daySun);
+        const res = await this._send<{ schedule: ScheduleItem }>({
+          type: "schedule_studio/upsert_schedule",
+          schedule: serializeScheduleForUpsert(nextSched),
+        });
+        if (res) {
+          this._showToast("info", `Updated "${res.schedule.name}" (${preview.timeRangeLabel}).`, {
+            label: "Undo",
+            onClick: () => {
+              void this._withBusy(async () => {
+                const reverted = await this._send<{ schedule: ScheduleItem }>({
+                  type: "schedule_studio/upsert_schedule",
+                  schedule: serializeScheduleForUpsert(prevSched),
+                });
+                if (reverted) {
+                  this._showToast("info", `Reverted "${reverted.schedule.name}".`);
+                }
+              });
+            },
+          });
+        }
+        return;
+      }
+
+      // Move once mode
+      const prevOverride = bar.schedule.next_override
+        ? structuredClone(bar.schedule.next_override)
+        : null;
+      const req = buildTimelineMoveOnceRequest(bar, preview, isMidCycleOffOnly);
+      const res = await this._send<{ schedule: ScheduleItem }>({
+        type: "schedule_studio/override_next",
+        ...req,
+      });
+      if (res) {
+        const dateNote = formatShortDate(req.for_date);
+        this._showToast(
+          "info",
+          `Moved "${res.schedule.name}" (${preview.timeRangeLabel})${dateNote ? ` for ${dateNote}` : ""}.`,
+          {
+            label: "Undo",
+            onClick: () => {
+              void this._withBusy(async () => {
+                if (prevOverride) {
+                  const restored = await this._send({
+                    type: "schedule_studio/override_next",
+                    schedule_id: bar.schedule.id,
+                    for_date: prevOverride.for_date,
+                    ...(prevOverride.mode === "off_only"
+                      ? { off_time: prevOverride.off_time }
+                      : {
+                          start_time: prevOverride.start_time,
+                          ...(prevOverride.off_time ? { off_time: prevOverride.off_time } : {}),
+                        }),
+                  });
+                  if (restored) {
+                    this._showToast("info", `Restored previous move for "${bar.schedule.name}".`);
+                  }
+                } else {
+                  const cleared = await this._send({
+                    type: "schedule_studio/clear_override",
+                    schedule_id: bar.schedule.id,
+                  });
+                  if (cleared) {
+                    this._showToast("info", `Reverted one-time move for "${bar.schedule.name}".`);
+                  }
+                }
+              });
+            },
+          },
+        );
+      }
+    });
   }
 
   private _openAwaySettings(): void {
@@ -1233,11 +1498,35 @@ export class ScheduleStudioCard extends LitElement {
             : this._tab === "timeline"
               ? renderTimelineView(
                   st,
-                  this._selectedDay,
-                  (day) => {
-                    this._selectedDay = day;
+                  {
+                    selectedDay: this._selectedDay,
+                    layout: this._timelineLayout,
+                    dragMode: this._timelineDragMode,
+                    activeDrag: this._timelineActiveDrag,
+                    busy: this._busy,
                   },
-                  (sched) => this._openEditSchedule(sched),
+                  {
+                    onSelectDay: (day) => {
+                      this._selectedDay = day;
+                    },
+                    onSelectLayout: (layout) => this._setTimelineLayout(layout),
+                    onSelectDragMode: (mode) => {
+                      this._timelineDragMode = mode;
+                    },
+                    onEditSchedule: (sched) => this._openEditSchedule(sched),
+                    onClearOverride: (sched) =>
+                      void this._withBusy(async () => {
+                        const res = await this._send({
+                          type: "schedule_studio/clear_override",
+                          schedule_id: sched.id,
+                        });
+                        if (res) {
+                          this._showToast("info", `Reverted one-time move for "${sched.name}".`);
+                        }
+                      }),
+                    onBarPointerDown: (e, bar, kind, daySun) =>
+                      this._startTimelineDrag(e, bar, kind, daySun),
+                  },
                 )
               : this._tab === "editor" && activeDraft
                 ? renderEditorView(

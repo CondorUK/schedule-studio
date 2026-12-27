@@ -242,3 +242,79 @@ async def test_override_auto_clear_and_save_preservation(hass: HomeAssistant) ->
         )
         is None
     )
+
+
+async def test_override_target_explicit_future_for_date_and_validation(
+    hass: HomeAssistant,
+) -> None:
+    await hass.config.async_set_time_zone("UTC")
+    morning = normalize_schedule(
+        {
+            "days": ["mon", "tue", "wed", "thu", "fri"],
+            "time": "07:00",
+            "has_off_time": True,
+            "off_time": "08:30",
+        }
+    )
+    # Monday 2026-12-07 10:00 -> plan ahead for Thursday 2026-12-10
+    ov = build_override_target(
+        hass,
+        morning,
+        _utc(2026, 12, 7, 10, 0),
+        start_time="08:15",
+        off_time="09:45",
+        for_date="2026-12-10",
+    )
+    assert ov == {
+        "for_date": "2026-12-10",
+        "mode": "cycle",
+        "start_date": "2026-12-10",
+        "start_time": "08:15",
+        "off_date": "2026-12-10",
+        "off_time": "09:45",
+    }
+
+    # Invalid for_date: unscheduled weekday (Saturday 2026-12-12)
+    with pytest.raises(ValueError, match="does not run"):
+        build_override_target(
+            hass,
+            morning,
+            _utc(2026, 12, 7, 10, 0),
+            start_time="08:15",
+            for_date="2026-12-12",
+        )
+
+    # Invalid for_date: in the past or > 7 days ahead
+    with pytest.raises(ValueError, match="within the next 7 days"):
+        build_override_target(
+            hass,
+            morning,
+            _utc(2026, 12, 7, 10, 0),
+            start_time="08:15",
+            for_date="2026-12-06",
+        )
+    with pytest.raises(ValueError, match="within the next 7 days"):
+        build_override_target(
+            hass,
+            morning,
+            _utc(2026, 12, 7, 10, 0),
+            start_time="08:15",
+            for_date="2026-12-15",
+        )
+
+    # Today while mid-cycle resolves off_only cleanly
+    ov_mid = build_override_target(
+        hass,
+        morning,
+        _utc(2026, 12, 7, 7, 30),
+        off_time="09:15",
+        for_date="2026-12-07",
+    )
+    assert ov_mid == {
+        "for_date": "2026-12-07",
+        "mode": "off_only",
+        "start_date": "",
+        "start_time": "",
+        "off_date": "2026-12-07",
+        "off_time": "09:15",
+    }

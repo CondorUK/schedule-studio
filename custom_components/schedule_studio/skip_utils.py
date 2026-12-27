@@ -236,21 +236,45 @@ def build_override_target(
     *,
     start_time: str | None = None,
     off_time: str | None = None,
+    for_date: str | None = None,
     sun_cache: SunCache | None = None,
     settings: Mapping[str, Any] | None = None,
 ) -> dict[str, str]:
-    """Compute and validate a one-time next-run time override dict for an enabled recurring schedule."""
+    """Compute and validate a one-time time override dict for an enabled recurring schedule."""
     cache = sun_cache or SunCache()
-    target = compute_skip_target(hass, schedule, now, cache, settings=settings)
-    if target is None:
-        raise ValueError("Schedule is not eligible for a one-time time override")
-
-    for_date_iso, mode = target
-    for_date = date.fromisoformat(for_date_iso)
     local_now = dt_util.as_local(now)
     today = local_now.date()
     now_min = local_now.hour * 60 + local_now.minute
     paired = bool(schedule.get("has_off_time")) and schedule.get("action") == ACTION_ON
+
+    if for_date is not None and str(for_date).strip() != "":
+        if not schedule.get("enabled") or schedule.get("is_one_off"):
+            raise ValueError("Schedule is not eligible for a one-time time override")
+        parsed_date = parse_iso_date(for_date)
+        if parsed_date is None:
+            raise ValueError("Invalid override date (YYYY-MM-DD)")
+        if parsed_date < today or parsed_date > today + timedelta(days=7):
+            raise ValueError("Override date must be within the next 7 days")
+        auto_target = compute_skip_target(hass, schedule, now, cache, settings=settings)
+        days = set(schedule.get("days") or [])
+        if (
+            auto_target is not None
+            and auto_target[1] == SKIP_MODE_OFF_ONLY
+            and auto_target[0] == parsed_date.isoformat()
+            and (start_time is None or str(start_time).strip() == "")
+        ):
+            for_date_iso, mode = auto_target
+        else:
+            if WEEKDAYS[parsed_date.weekday()] not in days:
+                raise ValueError(f"Schedule does not run on {parsed_date.isoformat()}")
+            for_date_iso, mode = (parsed_date.isoformat(), SKIP_MODE_CYCLE)
+    else:
+        target = compute_skip_target(hass, schedule, now, cache, settings=settings)
+        if target is None:
+            raise ValueError("Schedule is not eligible for a one-time time override")
+        for_date_iso, mode = target
+
+    target_date = date.fromisoformat(for_date_iso)
 
     if mode == SKIP_MODE_OFF_ONLY:
         if not paired:
@@ -259,7 +283,7 @@ def build_override_target(
         if off_min is None:
             raise ValueError("A valid Auto-Off time (HH:MM) is required")
         start_today, _ = _resolve_times(hass, schedule, today, settings, cache)
-        if for_date == today:
+        if target_date == today:
             if off_min > now_min:
                 off_date = today
             elif off_min < start_today.minutes:
@@ -271,7 +295,7 @@ def build_override_target(
             if off_min > now_min:
                 off_date = today
             elif off_min < start_today.minutes:
-                off_date = for_date
+                off_date = target_date
             else:
                 raise ValueError(f"{format_hhmm(off_min)} has already passed today")
         return {
@@ -286,8 +310,8 @@ def build_override_target(
     start_min = parse_hhmm(start_time)
     if start_min is None:
         raise ValueError("A valid Start time (HH:MM) is required")
-    orig_start, orig_off = _resolve_times(hass, schedule, for_date, settings, cache)
-    if for_date == today:
+    orig_start, orig_off = _resolve_times(hass, schedule, target_date, settings, cache)
+    if target_date == today:
         if start_min > now_min:
             start_date = today
         elif orig_start.minutes >= 18 * 60 and start_min < 6 * 60:
@@ -296,9 +320,9 @@ def build_override_target(
             raise ValueError(f"{format_hhmm(start_min)} has already passed today")
     else:
         if orig_start.minutes >= 18 * 60 and start_min < 6 * 60:
-            start_date = for_date + timedelta(days=1)
+            start_date = target_date + timedelta(days=1)
         else:
-            start_date = for_date
+            start_date = target_date
 
     off_date_str = ""
     off_time_str = ""

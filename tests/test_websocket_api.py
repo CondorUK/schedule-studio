@@ -331,3 +331,23 @@ async def test_ws_override_next_and_service_allowed_for_toggle_skip_only(
     assert sched is not None
     assert sched["next_override"]["start_time"] == "08:30"
     assert sched["next_override"]["off_time"] == "10:00"
+
+    # Explicit future for_date works over WebSocket for non-admin toggle_skip_only users too
+    with patch(
+        "custom_components.schedule_studio.scheduler.dt_util.now",
+        return_value=datetime(2026, 12, 4, 22, 0, tzinfo=UTC),
+    ):
+        await member.send_json_auto_id(
+            {
+                "type": f"{DOMAIN}/override_next",
+                "schedule_id": "ov1",
+                "start_time": "09:00",
+                "off_time": "10:30",
+                "for_date": "2026-12-08",
+            }
+        )
+        fut_res = await member.receive_json()
+    assert fut_res["success"] is True
+    assert fut_res["result"]["schedule"]["next_override"]["for_date"] == "2026-12-08"
+    assert fut_res["result"]["schedule"]["next_override"]["start_date"] == "2026-12-08"
+    assert fut_res["result"]["schedule"]["next_override"]["start_time"] == "09:00"

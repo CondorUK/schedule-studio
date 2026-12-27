@@ -543,3 +543,59 @@ async def test_scheduler_skips_dst_fallback_repeated_hour(hass: HomeAssistant) -
 
     assert len(calls) == 1
     assert calls[0] == ("switch", "turn_off", {"entity_id": "switch.porch"})
+
+
+async def test_future_for_date_override_leaves_earlier_days_intact(hass: HomeAssistant) -> None:
+    """Planning a future-day Move Once leaves intervening days running normally."""
+    await hass.config.async_set_time_zone("UTC")
+    calls = _register_services(hass)
+    hass.states.async_set("switch.lamp", STATE_OFF)
+
+    store = ScheduleStore(hass)
+    await store.async_load()
+    scheduler = ScheduleStudioScheduler(
+        hass, store, FadeEngine(hass, FadeRescueManager(hass, store))
+    )
+    await store.async_upsert_schedule(
+        {
+            "id": "morn",
+            "name": "Morning",
+            "days": ["mon", "tue", "thu"],
+            "time": "07:00",
+            "has_off_time": True,
+            "off_time": "08:00",
+            "fade_type": "fast",
+            "entities": ["switch.lamp"],
+        }
+    )
+
+    # Monday 10:00 -> plan Thursday 2026-12-10 lie-in to 08:30 -> 09:30
+    await scheduler.async_override_next(
+        "morn",
+        start_time="08:30",
+        off_time="09:30",
+        for_date="2026-12-10",
+        now=_utc(2026, 12, 7, 10, 0),
+    )
+
+    # Tuesday 07:00 fires normally and keeps Thursday's override intact
+    await scheduler.async_handle_tick(_utc(2026, 12, 8, 7, 0))
+    assert len(calls) == 1
+    assert calls[0][1] == "turn_on"
+    assert store.get_schedule("morn")["next_override"]["for_date"] == "2026-12-10"
+
+    # Thursday 07:00 normal start is suppressed
+    await scheduler.async_handle_tick(_utc(2026, 12, 10, 7, 0))
+    assert len(calls) == 1
+
+    # Thursday 08:30 moved start fires and 09:30 moved off fires
+    await scheduler.async_handle_tick(_utc(2026, 12, 10, 8, 30))
+    assert len(calls) == 2
+    assert calls[1][1] == "turn_on"
+    await scheduler.async_handle_tick(_utc(2026, 12, 10, 9, 30))
+    assert len(calls) == 3
+    assert calls[2][1] == "turn_off"
+
+    # Strictly after 09:30, override auto-clears
+    await scheduler.async_handle_tick(_utc(2026, 12, 10, 9, 31))
+    assert store.get_schedule("morn")["next_override"] is None

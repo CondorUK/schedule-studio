@@ -7,6 +7,9 @@ import {
   addMinutesHhmm,
   bucketSchedules,
   buildTimelineBars,
+  buildTimelineEditSchedule,
+  buildTimelineMoveOnceRequest,
+  computeTimelineDrag,
   createEmptyDraft,
   defaultAwayMode,
   describeAwayModeSummary,
@@ -15,6 +18,8 @@ import {
   formatFadeDuration,
   formatOverrideBadge,
   formatTargetSummary,
+  getAwayActivityBands,
+  getBarDragCapabilities,
   getEffectiveFadeDuration,
   getSunTimesForDate,
   isDraftDirty,
@@ -554,6 +559,165 @@ test("resolveDraftEntities, formatTargetSummary, and validateDraft handle dynami
   assert.deepEqual(resolveDraftEntities(dyn, devs), ["light.bed_a", "light.lounge_a"]);
   assert.equal(formatTargetSummary(dyn, devs), "Downstairs · 2 devices");
   assert.deepEqual(validateDraft({ ...dyn, entities: [] }), []);
+});
+
+test("computeTimelineDrag snaps to 5m, clamps 15m min gap, preserves sun_offset within +-180m, and handles overnight + single-action bars", () => {
+  const daySun = { sunrise: "08:00", sunset: "16:00" };
+  const paired = makeSched({
+    id: "p1",
+    days: ["mon"],
+    time: "07:00",
+    resolved_start_time: "07:00",
+    has_off_time: true,
+    off_time: "09:00",
+    resolved_off_time: "09:00",
+  });
+  const [pBar] = buildTimelineBars([paired], "mon", "2026-12-07", []);
+
+  // Drag start +22m -> snaps to +20m (07:20)
+  const startDrag = computeTimelineDrag(pBar, "start", 22, "edit", daySun);
+  assert.equal(startDrag.startMin, 440);
+  assert.equal(startDrag.offMin, 540);
+  assert.equal(startDrag.changed, true);
+
+  // Drag start past off - 15m -> clamped to 08:45 (525)
+  const clampedStart = computeTimelineDrag(pBar, "start", 200, "edit", daySun);
+  assert.equal(clampedStart.startMin, 525);
+
+  // Drag whole bar +33m -> snaps to +35m (07:35 -> 09:35, preserves 2h duration)
+  const moveDrag = computeTimelineDrag(pBar, "move", 33, "edit", daySun);
+  assert.equal(moveDrag.startMin, 455);
+  assert.equal(moveDrag.offMin, 575);
+
+  // Sun-triggered bar in edit mode preserves trigger_type and clamps sun_offset at +-180m
+  const sunsetSched = makeSched({
+    id: "sun1",
+    days: ["mon"],
+    trigger_type: "sunset",
+    sun_offset: -15,
+    time: "15:45",
+    resolved_start_time: "15:45",
+    has_off_time: true,
+    off_trigger_type: "time",
+    off_time: "22:30",
+    resolved_off_time: "22:30",
+  });
+  const [sunBar] = buildTimelineBars([sunsetSched], "mon", "2026-12-07", [], {
+    "2026-12-07": daySun,
+  });
+  const sunOverDrag = computeTimelineDrag(sunBar, "start", -300, "edit", daySun);
+  assert.equal(sunOverDrag.startMin, 16 * 60 - 180); // 13:00 (Sunset -180m)
+  assert.equal(sunOverDrag.clampedSunLimit, true);
+  const editedSun = buildTimelineEditSchedule(sunBar, sunOverDrag, daySun);
+  assert.equal(editedSun.trigger_type, "sunset");
+  assert.equal(editedSun.sun_offset, -180);
+  assert.equal(editedSun.off_time, "22:30");
+
+  // Overnight head & tail dragging
+  const overnight = makeSched({
+    id: "ov1",
+    days: ["mon"],
+    time: "22:00",
+    resolved_start_time: "22:00",
+    has_off_time: true,
+    off_time: "01:30",
+    resolved_off_time: "01:30",
+  });
+  const [headBar] = buildTimelineBars([overnight], "mon", "2026-12-07", []);
+  const [tailBar] = buildTimelineBars([overnight], "tue", "2026-12-07", []);
+  assert.equal(headBar.isOvernightHead, true);
+  assert.equal(tailBar.isOvernightTail, true);
+
+  const headMove = computeTimelineDrag(headBar, "move", 30, "edit", daySun);
+  assert.equal(headMove.startMin, 22 * 60 + 30);
+  assert.equal(headMove.offMin, 120); // 02:00
+
+  const tailEnd = computeTimelineDrag(tailBar, "end", 45, "edit", daySun);
+  assert.equal(tailEnd.startMin, 22 * 60);
+  assert.equal(tailEnd.offMin, 135); // 02:15
+
+  // Single-action schedule slides startMin on move
+  const single = makeSched({
+    id: "bed",
+    days: ["mon"],
+    action: "off",
+    time: "23:00",
+    resolved_start_time: "23:00",
+    has_off_time: false,
+  });
+  const [bedBar] = buildTimelineBars([single], "mon", "2026-12-07", []);
+  const bedMove = computeTimelineDrag(bedBar, "move", -30, "edit", daySun);
+  assert.equal(bedMove.startMin, 22 * 60 + 30);
+  assert.equal(bedMove.offMin, null);
+});
+
+test("getBarDragCapabilities and buildTimelineMoveOnceRequest enforce permissions, One-Offs, mid-cycle off_only, and future for_date", () => {
+  const daySun = { sunrise: "08:00", sunset: "16:00" };
+  const recurring = makeSched({
+    id: "rec1",
+    days: ["mon", "thu"],
+    time: "07:00",
+    resolved_start_time: "07:00",
+    has_off_time: true,
+    off_time: "09:00",
+    resolved_off_time: "09:00",
+  });
+  const [thuBar] = buildTimelineBars([recurring], "thu", "2026-12-07", []);
+  assert.equal(thuBar.targetDateIso, "2026-12-10");
+
+  // Non-admin (canEdit=false) blocked in edit mode, allowed in move_once mode
+  const nonAdminEdit = getBarDragCapabilities(thuBar, "edit", false, "2026-12-07");
+  assert.equal(nonAdminEdit.canMove, false);
+  const nonAdminMove = getBarDragCapabilities(thuBar, "move_once", false, "2026-12-07");
+  assert.equal(nonAdminMove.canStart, true);
+  assert.equal(nonAdminMove.canEnd, true);
+  assert.equal(nonAdminMove.canMove, true);
+
+  const thuMove = computeTimelineDrag(thuBar, "move", 60, "move_once", daySun);
+  assert.deepEqual(buildTimelineMoveOnceRequest(thuBar, thuMove, false), {
+    schedule_id: "rec1",
+    for_date: "2026-12-10",
+    start_time: "08:00",
+    off_time: "10:00",
+  });
+
+  // Mid-cycle today locks start/move and emits off_only payload (no start_time)
+  const midCycle = makeSched({ ...recurring, next_run_leg: "off" });
+  const [monBar] = buildTimelineBars([midCycle], "mon", "2026-12-07", []);
+  const midCaps = getBarDragCapabilities(monBar, "move_once", true, "2026-12-07");
+  assert.equal(midCaps.isMidCycleOffOnly, true);
+  assert.equal(midCaps.canStart, false);
+  assert.equal(midCaps.canMove, false);
+  assert.equal(midCaps.canEnd, true);
+
+  const midEnd = computeTimelineDrag(monBar, "end", 30, "move_once", daySun);
+  assert.deepEqual(buildTimelineMoveOnceRequest(monBar, midEnd, true), {
+    schedule_id: "rec1",
+    for_date: "2026-12-07",
+    off_time: "09:30",
+  });
+
+  // One-Off is not eligible for Move once
+  const oneOff = makeSched({ id: "oo1", is_one_off: true, one_off_date: "2026-12-07" });
+  const [ooBar] = buildTimelineBars([oneOff], "mon", "2026-12-07", []);
+  const ooCaps = getBarDragCapabilities(ooBar, "move_once", true, "2026-12-07");
+  assert.equal(ooCaps.canMove, false);
+
+  // Away activity band computation (same-day and overnight)
+  const awayBands = getAwayActivityBands(
+    {
+      ...defaultAwayMode(),
+      enabled: true,
+      activity_enabled: true,
+      activity_start_type: "sunset",
+      activity_end_time: "23:00",
+      activity_entities: ["light.lamp"],
+    },
+    daySun,
+  );
+  assert.equal(awayBands.length, 1);
+  assert.ok(Math.abs(awayBands[0].leftPct - (16 / 24) * 100) < 0.1);
+  assert.ok(Math.abs(awayBands[0].widthPct - (7 / 24) * 100) < 0.1);
 });
 
 test("THIRD_PARTY_LICENSES.md credits every bundled runtime dependency and manifest requirement", () => {

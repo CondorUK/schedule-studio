@@ -221,6 +221,7 @@ async def ws_clear_skip(
         vol.Required("schedule_id"): str,
         vol.Optional("start_time"): vol.Any(None, str),
         vol.Optional("off_time"): vol.Any(None, str),
+        vol.Optional("for_date"): vol.Any(None, str),
     }
 )
 @websocket_api.async_response
@@ -229,7 +230,7 @@ async def ws_override_next(
     connection: websocket_api.ActiveConnection,
     msg: dict[str, Any],
 ) -> None:
-    """Apply a one-time next-run time override on a recurring schedule (all household roles)."""
+    """Apply a one-time time override on a recurring schedule (all household roles)."""
     if (rt := _get_rt(hass, connection, msg["id"])) is None:
         return
     try:
@@ -237,6 +238,7 @@ async def ws_override_next(
             msg["schedule_id"],
             start_time=msg.get("start_time"),
             off_time=msg.get("off_time"),
+            for_date=msg.get("for_date"),
         )
     except KeyError:
         connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "Schedule not found")

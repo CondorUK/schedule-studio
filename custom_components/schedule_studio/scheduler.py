@@ -432,6 +432,7 @@ class ScheduleStudioScheduler:
         *,
         start_time: str | None = None,
         off_time: str | None = None,
+        for_date: str | None = None,
         now: datetime | None = None,
     ) -> dict[str, Any]:
         """Compute and persist a one-time time override for an enabled recurring schedule."""
@@ -444,6 +445,7 @@ class ScheduleStudioScheduler:
             now or dt_util.now(),
             start_time=start_time,
             off_time=off_time,
+            for_date=for_date,
             sun_cache=self._sun_cache,
             settings=self._store.settings,
         )
