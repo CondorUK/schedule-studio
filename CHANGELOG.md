@@ -2,6 +2,22 @@
 
 All notable changes to **Schedule Studio** will be documented in this file.
 
+## [0.2.0] - 2026-12-27
+
+### Added
+- **Interactive 24-Hour Timeline (`Cards` & `Compact` views):**
+  - Redesigned the Timeline tab to match the Schedules and Settings design language — Kelvin-tinted tactile cards, warm-to-cool colour accents, circadian sky header with live Sunrise, Sunset, Now, and Away pills, 3-hour gridlines, and a clear indigo `AWAY` window behind the tracks when Away Mode activity simulation is active.
+  - Added a 1-tap **`Cards | Compact`** layout switcher right on the Timeline toolbar (remembered per browser in `localStorage`, zero Settings clutter), offering spacious detail cards or a high-density Gantt grid.
+  - Added direct drag-to-adjust on start handles, stop handles, and whole schedule bars (5-minute snapping, live floating time tooltip, cross-lane vertical alignment guide, and 1-tap **Undo** toast).
+  - Added an **`Edit schedule | Move once`** toolbar toggle: edit recurring schedules directly (preserving Sunrise/Sunset triggers by updating `±180m` offsets) or drag any weekday in the 7-day strip to apply a one-time override for that exact day (`for_date` support on `schedule_studio/override_next`, 100% compatible with `v0.1.0` storage).
+  - Kept `toggle_skip_only` non-admin users safely locked to `Move once` and tuned mobile touch handling so vertical page scrolling never accidentally drags bars.
+
+### Fixed
+- **Slow-Reporting MQTT / Cloud Bulbs in Smooth Fade ON:** Added per-lamp `seen_on` tracking with a `15s` ignition grace window (`FADE_IGNITION_GRACE_SECONDS`) in `FadeEngine` so slower-reporting bulbs (such as MQTT/cloud bridges taking `7–12s` to report `on`) are no longer dropped at Step 2 while still at `1%` ignition brightness, while preserving instant manual turn-off detection once a bulb confirms `on`.
+
+### Changed
+- Extracted Timeline styles into a dedicated `frontend/src/timeline-styles.ts` module to keep frontend styles modular and easier to maintain.
+
 ## [0.1.0] - 2026-12-19
 
 Initial public release of **Schedule Studio** — all-in-one Home Assistant HACS integration and dashboard card for lighting & smart plug scheduling.

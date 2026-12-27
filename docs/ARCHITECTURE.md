@@ -26,7 +26,7 @@ Schedule Studio (`custom_components/schedule_studio`) is a self-contained Home A
 - Compiled with Vite 6 into a single prebuilt ES module committed at `custom_components/schedule_studio/frontend/schedule-studio-card.js` (CI checks bundle freshness with `git diff --exit-code`).
 - `index.ts` — Root `<schedule-studio-card>` and `<schedule-studio-panel>` Web Components, WebSocket subscription lifecycle, and tab shell (`Schedules`, `Timeline`, `Editor`, `Settings`).
 - `schedules-view.ts` — Time-of-day bucketed schedule list, quick toggle, Skip Next / Move Once controls, active Away Mode & Shadow Mode banners, and Deleted Schedules drawer.
-- `timeline-view.ts` — 24-hour visual day timeline with dynamic Sky Ribbon, per-day sunrise/sunset markers, conflict highlights, and tap-to-edit bars.
+- `timeline-view.ts` & `timeline-styles.ts` — Interactive 24-hour visual day timeline (`Cards` & `Compact` layouts, persisted in `localStorage`), circadian sky header, Away Mode indigo window, per-day sunrise/sunset markers, conflict highlights, and drag-to-adjust start/stop/bar handles supporting both `Edit schedule` and future-day `Move once` with Undo.
 - `editor-view.ts` & `device-picker.ts` — 3-card schedule editor (`Basics`, `Timing & Repeat`, `Lighting & Fade`) and dynamic Floor/Area/Device picker with per-entity exclusions.
 - `settings-view.ts` — Time buckets, Kelvin presets, Away Mode controls, Hidden Devices, JSON Export/Import, and *Advanced & Diagnostics* drawer (fade tuning, Brightness Rescue list, and Recent Run Log).
 - `card-editor.ts` — Visual Lovelace card editor (`default_tab`, `hide_settings`, `compact`).
@@ -82,7 +82,7 @@ Schedule Studio (`custom_components/schedule_studio`) is a self-contained Home A
 ### E. Perceptual Smooth Fade Engine (`fade_engine.py`)
 - Runs per-schedule `asyncio.Task`s with concurrent per-step dispatch, wall-clock drift compensation, and **per-lamp fade hand-off** (a newer fade targeting lamp `X` removes `X` from any older running fade).
 - Supports **Instant** (`0s`, `1s`, or `2s` hardware transition) or **Smooth Fade** (`0.25` to `60` minutes, default `6s` step interval).
-- **Fade ON (`gamma = 1.8`):** Off lamps ignite gently at `brightness_pct: 1` (up to `10s` ignition wait), then ramp via `round(1 + (target_pct - 1) * (i / N) ** 1.8)`. Already-on lamps (when `include_already_on=True`) glide linearly from their starting brightness & Kelvin.
+- **Fade ON (`gamma = 1.8`):** Off lamps ignite gently at `brightness_pct: 1` (up to `10s` ignition wait plus a `15s` per-lamp `seen_on` ignition grace window so slower MQTT/cloud bulbs aren't dropped before their first `on` report), then ramp via `round(1 + (target_pct - 1) * (i / N) ** 1.8)`. Already-on lamps (when `include_already_on=True`) glide linearly from their starting brightness & Kelvin.
 - **Fade OFF (`gamma = 1.6`):** Snapshots `t = 0` pre-fade state for every `on` dimmable lamp into `FadeRescueManager` before stepping down via `max(1, round(start_pct * (1 - i / N) ** 1.6))`.
 - **Manual Override Detection:** Drops any lamp manually turned off, dimmed/brightened beyond `±fade_override_tolerance_pct` (default `15%`), or colour/Kelvin-adjusted (`±250K` / `±15° HS`). Mid-fade manual `off` preserves the original `t = 0` rescue snapshot.
 - **LIFX / WiZ Off-Bounce Guard (Critical Invariant):** On the final Fade OFF step (`1% → off`), omit `transition` from `light.turn_off` so bulbs already at `1%` do not bounce back `on` immediately after turning off.

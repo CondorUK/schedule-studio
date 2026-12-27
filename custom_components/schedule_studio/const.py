@@ -4,7 +4,7 @@ from __future__ import annotations
 
 DOMAIN = "schedule_studio"
 NAME = "Schedule Studio"
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 # Options Flow keys
 CONF_SHOW_SIDEBAR_PANEL = "show_sidebar_panel"
