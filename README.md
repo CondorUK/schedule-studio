@@ -17,18 +17,17 @@
 
 ## Screenshots
 
-| Schedules (Dark Theme) | 24-Hour Timeline (Dark Theme) |
+| Schedules (Dark Theme) | Interactive Timeline — Cards &amp; Drag (Dark Theme) |
 | :---: | :---: |
-| ![Schedules view](docs/images/schedules-dark.png) | ![24-hour visual timeline](docs/images/timeline-dark.png) |
+| ![Schedules view](docs/images/schedules-dark.png) | ![Interactive 24-hour timeline cards mid-drag](docs/images/timeline-dark.png) |
 
-| Editor &amp; Dynamic Room Picker (Light Theme) | Streamlined Settings &amp; Away Mode (Light Theme) |
+| Interactive Timeline — Compact Gantt (Dark Theme) | Editor &amp; Dynamic Room Picker (Light Theme) |
 | :---: | :---: |
-| ![Schedule editor and device picker](docs/images/editor-light.png) | ![Settings and Away Mode](docs/images/settings-light.png) |
+| ![Compact Gantt timeline](docs/images/timeline-compact-dark.png) | ![Schedule editor and device picker](docs/images/editor-light.png) |
 
-<p align="center">
-  <strong>Mobile View &amp; Active Away Mode Banner (<code>390px</code> Dark Theme)</strong><br /><br />
-  <img src="docs/images/mobile-dark.png" alt="Mobile view with active Away Mode banner" width="320" />
-</p>
+| Streamlined Settings &amp; Away Mode (Light Theme) | Mobile Views — Timeline &amp; Away Mode (`390px` Dark) |
+| :---: | :---: |
+| ![Settings and Away Mode](docs/images/settings-light.png) | <img src="docs/images/mobile-timeline-dark.png" alt="Mobile compact timeline" width="210" />&nbsp;&nbsp;<img src="docs/images/mobile-dark.png" alt="Mobile schedules with active Away Mode banner" width="210" /> |
 
 ---
 
