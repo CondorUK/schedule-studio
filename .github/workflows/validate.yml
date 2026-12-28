@@ -26,5 +26,3 @@ jobs:
       - uses: hacs/action@main
         with:
           category: integration
-          # Remove 'brands' once home-assistant/brands PR is merged before hacs/default submission
-          ignore: brands
